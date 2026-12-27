@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { readProgress, readStored, saveProgress, useStoredValue, writeStored } from "../lib/storage";
-import { isLocalId, type Book } from "../lib/types";
+import { bookHref, isLocalId, type Book } from "../lib/types";
 
 // foliate-js is vendored in public/foliate-js (it is not an npm package), so
 // it is loaded at runtime from the public URL. The import below is marked
@@ -251,7 +251,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
   return (
     <div className="reader">
       <header className="reader__header">
-        <Link href={isLocalId(id) ? "/saved" : `/book/${id}`} className="search-back" aria-label={`Close ${title}`}>
+        <Link href={isLocalId(id) ? "/saved" : bookHref(book)} className="search-back" aria-label={`Close ${title}`}>
           <span aria-hidden="true">←</span>
           Close
         </Link>

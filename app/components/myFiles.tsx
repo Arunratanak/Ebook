@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { removeLocalBook, useLocalBooks } from "../lib/localBooks";
 import { removeProgress } from "../lib/storage";
-import type { Book } from "../lib/types";
+import { readHref, type Book } from "../lib/types";
 import OpenFileButton from "./openFileButton";
 
 export default function MyFiles() {
@@ -26,7 +26,7 @@ export default function MyFiles() {
         <ul className="reading-list">
           {files.map(({ book, file }) => (
             <li key={book.id}>
-              <Link href={`/read/${book.id}`}>{book.title}</Link>
+              <Link href={readHref(book.id)}>{book.title}</Link>
               <span className="book-details__note">{book.author || file.name}</span>
               <button type="button" className="secondary-button my-files__remove" onClick={() => void remove(book)}>
                 Remove<span className="visually-hidden"> {book.title}</span>

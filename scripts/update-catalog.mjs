@@ -1,6 +1,6 @@
-// Rebuilds data/catalog.json.gz from Project Gutenberg's official catalog feed.
+// Rebuilds public/catalog.bin from Project Gutenberg's official catalog feed.
 // Run with: npm run update-catalog
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 const CATALOG_URL = "https://www.gutenberg.org/cache/epub/feeds/pg_catalog.csv.gz";
@@ -149,6 +149,5 @@ for (const row of parseCsv(gunzipSync(csv).toString("utf8"))) {
 const books = [...editions.values()].sort((a, b) => b.downloads - a.downloads || a.id - b.id);
 if (books.length < 10_000) throw new Error(`Only found ${books.length} books, so the feed format may have changed`);
 
-mkdirSync("data", { recursive: true });
-writeFileSync("data/catalog.json.gz", gzipSync(JSON.stringify(books), { level: 9 }));
+writeFileSync("public/catalog.bin", gzipSync(JSON.stringify(books), { level: 9 }));
 console.log(`Saved ${books.length} books, ${downloads.size} with download counts.`);

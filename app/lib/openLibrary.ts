@@ -1,4 +1,3 @@
-import { cacheLife } from "next/cache";
 import type { Book } from "./types";
 
 // Open Library supplies synopses, and details of modern books that can be
@@ -70,18 +69,14 @@ function cleanDescription(value: unknown): string | null {
   );
 }
 
-// Failed requests throw, so they are never cached. Callers decide what to show.
+// Failed requests throw. Callers decide what to show.
 
 export async function searchOpenLibrary(query: string, limit: number): Promise<Book[]> {
-  "use cache";
-  cacheLife("days");
   return (await searchDocs({ q: query, limit: String(limit) })).map(toBook);
 }
 
 /** The synopsis and first publication year for a Project Gutenberg book. */
 export async function findSynopsis(title: string, author: string) {
-  "use cache";
-  cacheLife("weeks");
   const mainTitle = title.split(/[;:]/)[0].trim();
   const [doc] = await searchDocs({ title: mainTitle, ...(author && { author }), limit: "1" });
   if (!doc) return { year: null, description: null };
@@ -95,8 +90,6 @@ export function isWorkId(id: string): boolean {
 
 /** Returns null if Open Library has no such work. */
 export async function getWork(id: string): Promise<WorkDetails | null> {
-  "use cache";
-  cacheLife("weeks");
   const [doc] = await searchDocs({ q: `key:/works/${id}`, limit: "1" });
   if (!doc) return null;
   const work = await getJson<{ description?: unknown; subjects?: string[] }>(`/works/${id}.json`);

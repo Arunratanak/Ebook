@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "folio-ebook",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "out",
+    "not_found_handling": "404-page",
+    // Only book downloads need the Worker. Static files are free and unlimited.
+    "run_worker_first": ["/api/*"]
+  }
+}

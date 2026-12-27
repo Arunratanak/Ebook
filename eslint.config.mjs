@@ -11,6 +11,7 @@ const eslintConfig = defineConfig([
     ".next/**",
     "out/**",
     "build/**",
+    ".wrangler/**",
     "next-env.d.ts",
     // Third-party code, kept as published.
     "public/foliate-js/**",

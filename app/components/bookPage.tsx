@@ -1,37 +1,18 @@
-import type { Metadata } from "next";
+"use client";
+
 import Link from "next/link";
-import { notFound } from "next/navigation";
-import { Suspense } from "react";
-import { ReadLink, SaveButton } from "@/app/components/bookActions";
-import BookCover from "@/app/components/bookCover";
-import BookRow from "@/app/components/bookRow";
-import {
-  browseBooks,
-  getBooksByAuthor,
-  getCatalogBook,
-  toBook,
-  type CatalogBook,
-} from "@/app/lib/catalog";
-import { genres } from "@/app/lib/genres";
-import { findSynopsis, getWork, isWorkId } from "@/app/lib/openLibrary";
-import type { Book } from "@/app/lib/types";
-
-type Props = PageProps<"/book/[id]">;
-
-async function loadWork(id: string) {
-  return getWork(id).catch((error: unknown) => {
-    console.error(`Open Library work ${id} failed:`, error);
-    return "unavailable" as const;
-  });
-}
-
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const { id } = await params;
-  const book = getCatalogBook(id);
-  if (book) return { title: book.title };
-  const work = isWorkId(id) ? await loadWork(id) : null;
-  return { title: work && work !== "unavailable" ? work.book.title : "Book" };
-}
+import { useSearchParams } from "next/navigation";
+import { toBook, type Catalog, type CatalogBook } from "../lib/catalog";
+import { useCatalog } from "../lib/clientCatalog";
+import { genres } from "../lib/genres";
+import { findSynopsis, getWork, isWorkId } from "../lib/openLibrary";
+import type { Book } from "../lib/types";
+import { useAsync } from "../lib/useAsync";
+import { usePageTitle } from "../lib/usePageTitle";
+import { ReadLink, SaveButton } from "./bookActions";
+import BookCover from "./bookCover";
+import BookRow from "./bookRow";
+import CatalogMessage from "./catalogMessage";
 
 function authorSearch(author: string) {
   return `/search?${new URLSearchParams({ q: author })}`;
@@ -63,29 +44,42 @@ function Details({ book, actions, tags, children }: DetailsProps) {
   );
 }
 
-async function Synopsis({ book }: { book: CatalogBook }) {
-  const result = await findSynopsis(book.title, book.author).catch((error: unknown) => {
-    console.error(`Synopsis for book ${book.id} failed:`, error);
-    return null;
-  });
+function BookNotFound() {
+  return (
+    <div className="search-empty">
+      <p>This book could not be found.</p>
+      <p>
+        Try the <Link href="/search">search</Link>.
+      </p>
+    </div>
+  );
+}
+
+function Synopsis({ book }: { book: CatalogBook }) {
+  const { status, data } = useAsync(() => findSynopsis(book.title, book.author));
+  if (status === "loading") return <p className="book-details__note">Loading synopsis...</p>;
   return (
     <>
       <p className="book-details__synopsis">
-        {result?.description ??
-          (result ? "No synopsis is available for this book." : "The synopsis could not be loaded right now.")}
+        {data?.description ??
+          (data ? "No synopsis is available for this book." : "The synopsis could not be loaded right now.")}
       </p>
-      {result?.year && <p className="book-details__note">First published in {result.year}</p>}
+      {data?.year && <p className="book-details__note">First published in {data.year}</p>}
     </>
   );
 }
 
-function FreeBook({ entry }: { entry: CatalogBook }) {
+function FreeBook({ entry, catalog }: { entry: CatalogBook; catalog: Catalog }) {
   const book = toBook(entry);
-  const byAuthor = getBooksByAuthor(entry.author, entry.id, 20);
+  const byAuthor = catalog.byAuthor(entry.author, entry.id, 20);
   const genre = entry.genres[0];
   const similar = genre
-    ? browseBooks({ genre }, 0, 21).books.filter((other) => other.id !== book.id).slice(0, 20)
+    ? catalog
+        .browse({ genre }, 0, 21)
+        .books.filter((other) => other.id !== book.id).slice(0, 20)
     : [];
+
+  usePageTitle(book.title);
 
   return (
     <>
@@ -104,15 +98,13 @@ function FreeBook({ entry }: { entry: CatalogBook }) {
           <>
             <ReadLink book={book} />
             <SaveButton book={book} />
-            <a href={`/api/books/${book.id}/epub`} download className="secondary-button">
+            <a href={`/api/books/${book.id}/epub`} download={`${entry.title.slice(0, 80)}.epub`} className="secondary-button">
               Download EPUB
             </a>
           </>
         }
       >
-        <Suspense fallback={<p className="book-details__note">Loading synopsis...</p>}>
-          <Synopsis book={entry} />
-        </Suspense>
+        <Synopsis book={entry} />
         {entry.subjects.length > 0 && (
           <p className="book-details__note">Subjects: {entry.subjects.join(", ")}</p>
         )}
@@ -136,10 +128,13 @@ const openLibraryLabels = {
   none: "View on Open Library",
 };
 
-async function ModernBook({ id }: { id: string }) {
-  const work = await loadWork(id);
-  if (work === null) notFound();
-  if (work === "unavailable") {
+function ModernBook({ id }: { id: string }) {
+  const { status, data: work } = useAsync(() => getWork(id));
+  usePageTitle(work?.book.title);
+
+  if (status === "loading") return <p className="book-details__note">Loading book...</p>;
+  if (work === null) return <BookNotFound />;
+  if (!work) {
     return (
       <div className="search-empty">
         <p>Open Library could not be reached. Please try again later.</p>
@@ -176,20 +171,14 @@ async function ModernBook({ id }: { id: string }) {
   );
 }
 
-async function BookContent({ params }: Pick<Props, "params">) {
-  const { id } = await params;
-  const entry = getCatalogBook(id);
-  if (entry) return <FreeBook entry={entry} />;
-  if (isWorkId(id)) return <ModernBook id={id} />;
-  notFound();
+function CatalogBookPage({ id }: { id: string }) {
+  const { status, catalog } = useCatalog();
+  if (!catalog) return <CatalogMessage failed={status === "error"} />;
+  const entry = catalog.find(id);
+  return entry ? <FreeBook entry={entry} catalog={catalog} /> : <BookNotFound />;
 }
 
-export default function BookPage({ params }: Props) {
-  return (
-    <main className="book-shelves book-shelves--page">
-      <Suspense fallback={<p className="book-details__note">Loading book...</p>}>
-        <BookContent params={params} />
-      </Suspense>
-    </main>
-  );
+export default function BookPage() {
+  const id = useSearchParams().get("id") ?? "";
+  return isWorkId(id) ? <ModernBook key={id} id={id} /> : <CatalogBookPage key={id} id={id} />;
 }

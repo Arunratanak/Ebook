@@ -17,7 +17,11 @@ export function isLocalId(id: string): boolean {
   return /^local-[a-z0-9-]+$/.test(id);
 }
 
+export function readHref(id: string): string {
+  return `/read?id=${id}`;
+}
+
 /** Files from this device have no details page, so they open in the reader. */
 export function bookHref(book: Book): string {
-  return isLocalId(book.id) ? `/read/${book.id}` : `/book/${book.id}`;
+  return isLocalId(book.id) ? readHref(book.id) : `/book?id=${book.id}`;
 }

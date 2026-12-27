@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { ACCEPTED_FILES, importFile } from "../lib/importFile";
+import { readHref } from "../lib/types";
 
 export default function OpenFileButton() {
   const router = useRouter();
@@ -19,7 +20,7 @@ export default function OpenFileButton() {
     setError("");
     setOpening(true);
     try {
-      router.push(`/read/${await importFile(file)}`);
+      router.push(readHref(await importFile(file)));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "This file can’t be opened.");
     } finally {

@@ -1,6 +1,7 @@
 import Link from "next/link";
-import { browseBooks, type BookKind } from "../lib/catalog";
+import type { BookKind } from "../lib/catalog";
 import { genres, type Genre } from "../lib/genres";
+import { getServerCatalog } from "../lib/serverCatalog";
 import BookRow from "./bookRow";
 
 const ROW_LENGTH = 20;
@@ -9,7 +10,8 @@ type KindPageProps = { title: string; kind: BookKind; rows: Genre[] };
 
 /** Carousels for all fiction or all non-fiction, one per genre. */
 export default function KindPage({ title, kind, rows }: KindPageProps) {
-  const popular = browseBooks({ kind }, 0, ROW_LENGTH);
+  const catalog = getServerCatalog();
+  const popular = catalog.browse({ kind }, 0, ROW_LENGTH);
 
   return (
     <main className="book-shelves book-shelves--page">
@@ -24,7 +26,7 @@ export default function KindPage({ title, kind, rows }: KindPageProps) {
         <BookRow
           key={genre}
           title={genres[genre]}
-          books={browseBooks({ kind, genre }, 0, ROW_LENGTH).books}
+          books={catalog.browse({ kind, genre }, 0, ROW_LENGTH).books}
           href={`/library?type=${kind}&genre=${genre}`}
         />
       ))}

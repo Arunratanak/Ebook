@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { featured } from "../lib/featured";
-import type { Book } from "../lib/types";
+import { bookHref, type Book } from "../lib/types";
 import { ReadLink } from "./bookActions";
 
 const SLIDE_DURATION_MS = 7000;
@@ -76,7 +76,7 @@ export default function HeroSection({ slides }: { slides: Slide[] }) {
 
             <div className="hero__cta">
               <ReadLink book={current.book} />
-              <Link href={`/book/${current.id}`} className="secondary-button">
+              <Link href={bookHref(current.book)} className="secondary-button">
                 More info
               </Link>
             </div>

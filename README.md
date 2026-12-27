@@ -13,8 +13,8 @@ There are no accounts: My List and reading progress stay in the browser.
 | The reader's own files | EPUB, PDF, MOBI, AZW3, FB2 and CBZ files opened from the device. They are kept in the browser (IndexedDB) and never uploaded. Scripts inside them are blocked. |
 
 The catalog is a local copy of Project Gutenberg's official feed, stored in
-`data/catalog.json.gz`, so browsing and searching don't depend on another
-service. Refresh it, including the top 100 list, with:
+`public/catalog.bin`, so browsing and searching don't depend on another
+service. The browser downloads it once (about 3 MB) and searches it there. Refresh it, including the top 100 list, with:
 
 ```bash
 npm run update-catalog
@@ -31,11 +31,25 @@ other countries before publishing the site there.
 | `/fiction`, `/non-fiction` | Carousels by genre |
 | `/library` | Every book, with `type`, `genre`, `sort` and `page` filters |
 | `/search?q=` | Search by title, author, genre or subject |
-| `/book/[id]` | Book details. `id` is a Gutenberg number or an Open Library work id |
-| `/read/[id]` | Reader, using foliate-js (vendored in `public/foliate-js`) |
+| `/book?id=` | Book details. `id` is a Gutenberg number or an Open Library work id |
+| `/read?id=` | Reader, using foliate-js (vendored in `public/foliate-js`) |
 | `/saved` | My List and files opened from the device |
 | `/profile` | Reading history |
-| `GET /api/books/[id]/epub` | Fetches a catalog book's EPUB from Project Gutenberg |
+| `GET /api/books/<id>/epub` | Fetches a book's EPUB from Project Gutenberg (the Worker in `worker/index.ts`) |
+
+## Cloudflare
+
+This branch is the Cloudflare version. The pages are static files, and one small
+Worker fetches books, because Project Gutenberg doesn't allow other sites'
+pages to load its files directly.
+
+```bash
+npm run preview   # build, then run the whole site locally, including the Worker
+npm run deploy    # build and publish (needs `npx wrangler login` first)
+```
+
+`npm run dev` is fine for working on pages, but Gutenberg books only open in the
+reader with `npm run preview`.
 
 ## Not built yet
 
@@ -70,9 +84,3 @@ To learn more about Next.js, take a look at the following resources:
 - [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
 
 You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.

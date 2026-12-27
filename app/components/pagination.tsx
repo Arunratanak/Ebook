@@ -3,7 +3,7 @@ import Link from "next/link";
 export const PAGE_SIZE = 36;
 
 /** Reads a ?page= value, falling back to the first page. */
-export function parsePage(value: string | string[] | undefined): number {
+export function parsePage(value: string | null): number {
   const page = Number(value);
   return Number.isInteger(page) && page > 0 ? page : 1;
 }

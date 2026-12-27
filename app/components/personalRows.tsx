@@ -1,6 +1,7 @@
 "use client";
 
 import { useMyList, useProgress } from "../lib/storage";
+import { readHref } from "../lib/types";
 import BookRow from "./bookRow";
 
 const FINISHED = 0.98;
@@ -16,7 +17,7 @@ export default function PersonalRows() {
         <BookRow
           title="Continue reading"
           books={unfinished.map((item) => item.book)}
-          bookHref={(book) => `/read/${book.id}`}
+          bookHref={(book) => readHref(book.id)}
           progress={Object.fromEntries(unfinished.map((item) => [item.book.id, item.fraction]))}
         />
       )}
