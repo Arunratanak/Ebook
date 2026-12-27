@@ -54,6 +54,8 @@ type MarkMenuProps = {
   onAddNote: () => void;
   onNoteChange: (note: string) => void;
   onCopy: () => void;
+  /** Missing if the selection is too long to look up. */
+  onDefine?: () => void;
   onDelete: () => void;
   onClose: () => void;
 };
@@ -65,6 +67,7 @@ export default function MarkMenu({
   onAddNote,
   onNoteChange,
   onCopy,
+  onDefine,
   onDelete,
   onClose,
 }: MarkMenuProps) {
@@ -129,6 +132,11 @@ export default function MarkMenu({
         <button type="button" className="mark-menu__button" onClick={onCopy}>
           Copy
         </button>
+        {onDefine && (
+          <button type="button" className="mark-menu__button" onClick={onDefine}>
+            Define
+          </button>
+        )}
       </div>
       {mark && (
         <>

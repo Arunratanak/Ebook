@@ -32,7 +32,8 @@ other countries before publishing the site there.
 | `/library` | Every book, with `type`, `genre`, `sort` and `page` filters |
 | `/search?q=` | Search by title, author, genre or subject |
 | `/book?id=` | Book details. `id` is a Gutenberg number or an Open Library work id |
-| `/read?id=` | Reader, using foliate-js (vendored in `public/foliate-js`). Fonts, themes, spacing and page layout are in `app/lib/readerSettings.ts`; highlights, notes and bookmarks are in `app/lib/notes.ts` |
+| `/manifest.webmanifest` | Lets phones install Folio. `app/components/installPrompt.tsx` offers it |
+| `/read?id=` | Reader, using foliate-js (vendored in `public/foliate-js`). Fonts, themes, spacing and page layout are in `app/lib/readerSettings.ts`; highlights, notes and bookmarks are in `app/lib/notes.ts`; definitions come from Wiktionary (`app/lib/dictionary.ts`) |
 | `/saved` | My List and files opened from the device |
 | `/profile` | Reading history |
 | `GET /api/books/<id>/epub` | Fetches a book's EPUB from Project Gutenberg (the Worker in `worker/index.ts`) |

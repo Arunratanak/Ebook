@@ -73,6 +73,15 @@ function drawLine({ left, top, right, bottom }: Box, { style, color }: Highlight
   return createShape("rect", { x: left, y: top, width, height, rx: 2, fill: color, opacity: 0.38 });
 }
 
+/** Marks a search result. */
+export function drawSearchResult(rects: Iterable<DOMRect>): SVGElement {
+  const group = createShape("g", { fill: "#ff9f43", opacity: 0.5 });
+  for (const { left, top, width, height } of rects) {
+    group.append(createShape("rect", { x: left, y: top, width, height, rx: 2 }));
+  }
+  return group;
+}
+
 /** Draws a highlight, with a dot at the end if it has a note. */
 export function drawMark(range: Range, mark: Highlight): SVGElement {
   const group = createShape("g", {});

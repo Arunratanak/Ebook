@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { drawMark, getLineBoxes } from "../lib/drawMark";
+import { drawMark, drawSearchResult, getLineBoxes } from "../lib/drawMark";
 import {
   createItemId,
   getNotesKey,
@@ -24,6 +24,8 @@ import {
 } from "../lib/readerSettings";
 import { readProgress, saveProgress } from "../lib/storage";
 import { bookHref, isLocalId, type Book } from "../lib/types";
+import BookSearchPanel, { type BookSearch, type SearchGroup } from "./bookSearchPanel";
+import DictionaryPanel from "./dictionaryPanel";
 import MarkMenu, { type MarkMenuPosition } from "./markMenu";
 import NotebookPanel from "./notebookPanel";
 import ReaderSettingsPanel from "./readerSettingsPanel";
@@ -39,6 +41,7 @@ const NEXT_KEYS = new Set(["ArrowRight", "ArrowDown", "PageDown"]);
 
 const SETTINGS_PANEL_ID = "reader-settings";
 const NOTEBOOK_PANEL_ID = "reader-notebook";
+const SEARCH_PANEL_ID = "reader-search";
 
 /** How far one press of an up or down arrow scrolls, in pixels. */
 const ARROW_SCROLL = 120;
@@ -51,10 +54,13 @@ const SELECTION_DELAY = 250;
 /** Narrower than this, menus are docked at the bottom and panels close after use. */
 const SMALL_SCREEN = 768;
 /** Room to leave for each menu, in pixels. */
-const MENU_WIDTH = 330;
+const MENU_WIDTH = 340;
 const SELECTION_MENU_HEIGHT = 120;
 const EDIT_MENU_HEIGHT = 260;
 const BOOKMARK_TEXT_LENGTH = 140;
+const MAX_SEARCH_RESULTS = 500;
+/** Longer selections are not words or short phrases. */
+const MAX_LOOKUP_LENGTH = 40;
 
 type TocItem = { label?: string; href?: string; subitems?: TocItem[] | null };
 
@@ -82,7 +88,13 @@ type FoliateRenderer = HTMLElement & {
 /** foliate-js identifies annotations by their CFI, as "value". */
 type DrawnMark = { value: string; mark: Highlight };
 
+type SearchStep = "done" | { progress: number } | SearchGroup;
+
 type FoliateView = HTMLElement & {
+  language?: { locale?: Intl.Locale };
+  /** Searches the book and marks the results on its pages. */
+  search(options: { query: string; draw: (rects: Iterable<DOMRect>) => SVGElement }): AsyncIterable<SearchStep>;
+  clearSearch(): void;
   book: ParsedBook;
   renderer: FoliateRenderer;
   lastLocation?: { cfi?: string; range?: Range | null } | null;
@@ -115,6 +127,8 @@ type OpenMenu = { position: MarkMenuPosition } & (
   | { type: "selection"; cfi: string; text: string; chapter: string }
   | { type: "edit"; itemId: string }
 );
+
+type PanelName = "settings" | "notebook" | "search" | "dictionary";
 
 type ReaderStatus = "loading" | "ready" | "error";
 
@@ -216,7 +230,13 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
   const [chapter, setChapter] = useState<{ label?: string; href?: string } | null>(null);
   const [fixedPages, setFixedPages] = useState(false);
   const [toc, setToc] = useState<{ label: string; href: string }[]>([]);
-  const [openPanel, setOpenPanel] = useState<"settings" | "notebook" | null>(null);
+  const [openPanel, setOpenPanel] = useState<PanelName | null>(null);
+  const [lookup, setLookup] = useState({ word: "", language: "en" });
+  const [search, setSearch] = useState<BookSearch | null>(null);
+  // Counts searches, so that an old one can tell it has been replaced.
+  const searchCountRef = useRef(0);
+  const runningSearchRef = useRef<Promise<void>>(Promise.resolve());
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [message, setMessage] = useState("");
   const [cfiTools, setCfiTools] = useState<CfiModule | null>(null);
@@ -611,7 +631,68 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
     setMenu(edit ? { type: "edit", itemId: item.id, position: null } : null);
   };
 
-  const togglePanel = (panel: "settings" | "notebook") => {
+  const define = (text: string) => {
+    setLookup({ word: text, language: viewRef.current?.language?.locale?.language ?? "en" });
+    setOpenPanel("dictionary");
+    setMenu(null);
+  };
+
+  const runSearch = async (query: string, isCurrent: () => boolean) => {
+    const view = viewRef.current;
+    if (!view) return;
+    let total = 0;
+    // Most books use curly apostrophes, but keyboards type straight ones.
+    for (const text of new Set([query.replace(/'/g, "’"), query])) {
+      if (total > 0) return;
+      for await (const step of view.search({ query: text, draw: drawSearchResult })) {
+        if (!isCurrent()) return;
+        if (step === "done") break;
+        if ("progress" in step) {
+          setSearch((current) => current && { ...current, progress: step.progress });
+          continue;
+        }
+        total += step.subitems.length;
+        setSearch((current) => current && { ...current, total, groups: [...current.groups, step] });
+        if (total >= MAX_SEARCH_RESULTS) {
+          setSearch((current) => current && { ...current, isCut: true });
+          return;
+        }
+      }
+    }
+  };
+
+  const startSearch = (query: string) => {
+    const count = ++searchCountRef.current;
+    const isCurrent = () => searchCountRef.current === count;
+    setSearch({ query, status: "searching", progress: 0, total: 0, groups: [], isCut: false });
+    // Waits for the old search, because both draw on the same pages.
+    runningSearchRef.current = runningSearchRef.current.then(async () => {
+      if (!isCurrent()) return;
+      let nextStatus: BookSearch["status"] = "done";
+      try {
+        await runSearch(query, isCurrent);
+      } catch (error) {
+        console.error("Search failed:", error);
+        nextStatus = "error";
+      }
+      if (isCurrent()) setSearch((current) => current && { ...current, status: nextStatus });
+    });
+  };
+
+  const closeSearch = () => {
+    searchCountRef.current++;
+    setSearch(null);
+    setOpenPanel(null);
+    void runningSearchRef.current.then(() => viewRef.current?.clearSearch());
+    searchButtonRef.current?.focus();
+  };
+
+  const openSearchResult = async (cfi: string) => {
+    if ((stageRef.current?.clientWidth ?? 0) < SMALL_SCREEN) setOpenPanel(null);
+    await viewRef.current?.goTo(cfi);
+  };
+
+  const togglePanel = (panel: PanelName) => {
     setOpenPanel(openPanel === panel ? null : panel);
     setMenu(null);
   };
@@ -673,6 +754,23 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
               <path d="M4 2h8v12l-4-3-4 3z" />
             </svg>
           </button>
+          {!fixedPages && (
+            <button
+              ref={searchButtonRef}
+              type="button"
+              className="reader__size"
+              aria-label="Search in this book"
+              aria-expanded={openPanel === "search"}
+              aria-controls={SEARCH_PANEL_ID}
+              disabled={!isReady}
+              onClick={() => togglePanel("search")}
+            >
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="M10.5 10.5 14 14" />
+              </svg>
+            </button>
+          )}
           <button
             ref={notebookButtonRef}
             type="button"
@@ -729,6 +827,11 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
             onAddNote={() => markSelection({ style: marker.style, color: marker.color }, true)}
             onNoteChange={(note) => editedMark && updateMark(editedMark.id, { note })}
             onCopy={() => void copyText(menu.type === "selection" ? menu.text : (editedMark?.text ?? ""))}
+            onDefine={
+              menu.type === "selection" && menu.text.length <= MAX_LOOKUP_LENGTH && menu.text.split(/\s+/).length <= 3
+                ? () => define(menu.text)
+                : undefined
+            }
             onDelete={() => editedMark && deleteItem(editedMark)}
             onClose={() => setMenu(null)}
           />
@@ -736,6 +839,23 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
         <p role="status" className="reader__message">
           {message}
         </p>
+        {openPanel === "dictionary" && (
+          <DictionaryPanel
+            key={lookup.word}
+            word={lookup.word}
+            language={lookup.language}
+            onClose={() => setOpenPanel(null)}
+          />
+        )}
+        {openPanel === "search" && (
+          <BookSearchPanel
+            id={SEARCH_PANEL_ID}
+            search={search}
+            onSearch={startSearch}
+            onOpen={(cfi) => void openSearchResult(cfi)}
+            onClose={closeSearch}
+          />
+        )}
         {openPanel === "notebook" && (
           <NotebookPanel
             id={NOTEBOOK_PANEL_ID}

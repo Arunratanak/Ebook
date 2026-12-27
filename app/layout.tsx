@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist } from "next/font/google";
 import "./globals.css";
 
@@ -11,6 +11,8 @@ export const metadata: Metadata = {
   title: { default: "Folio - A Free Ebook Library", template: "%s | Folio" },
   description: "Browse and read more than 60,000 free ebooks from Project Gutenberg.",
 };
+
+export const viewport: Viewport = { themeColor: "#1a0b1b" };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
