@@ -49,14 +49,14 @@ export const featured = [
     coverGradient: "linear-gradient(180deg, #d8bf96 0%, #ad8769 18%, #5e4739 44%, #201915 72%, #181214 100%)",
   },
   {
-    eyebrow: "Featured author",
-    id: "141",
-    title: "Mansfield Park",
-    author: "Jane Austen",
-    year: "1814",
-    genre: "Drama",
+    eyebrow: "Featured gothic",
+    id: "84",
+    title: "Frankenstein",
+    author: "Mary Shelley",
+    year: "1818",
+    genre: "Horror",
     description:
-      "Quiet observations, hidden motives, and a carefully managed future carry this story from the drawing room to the heart.",
-    coverGradient: "linear-gradient(180deg, #b9b0b5 0%, #7b6970 20%, #41363d 42%, #201a1c 68%, #121114 100%)",
+      "A young scientist brings a creature to life and runs from what he has made. Alone and rejected, the creature sets out to find him.",
+    coverGradient: "linear-gradient(180deg, #f2f3ec 0%, #b9c49c 28%, #8fa164 50%, #718a40 72%, #37451f 100%)",
   },
 ];
