@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useMyList } from "../lib/storage";
 import BookGrid from "./bookGrid";
+import MyFiles from "./myFiles";
 
 export default function MyListDashboard() {
   const books = useMyList();
@@ -24,6 +25,7 @@ export default function MyListDashboard() {
           </p>
         </div>
       )}
+      <MyFiles />
     </main>
   );
 }

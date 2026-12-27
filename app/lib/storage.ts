@@ -102,6 +102,11 @@ export function saveProgress(progress: Omit<Progress, "updatedAt">) {
   writeStored(PROGRESS_KEY, JSON.stringify([{ ...progress, updatedAt: Date.now() }, ...others]));
 }
 
+export function removeProgress(id: string) {
+  const others = parseProgress(readStored(PROGRESS_KEY)).filter((item) => item.book.id !== id);
+  writeStored(PROGRESS_KEY, JSON.stringify(others));
+}
+
 export function clearProgress() {
   writeStored(PROGRESS_KEY, "[]");
 }

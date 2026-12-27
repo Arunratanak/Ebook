@@ -1167,6 +1167,48 @@ select option {
   font-size: 0.85rem;
 }
 
+.book-card__badge {
+  align-self: flex-start;
+  margin-bottom: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #2d0f2a;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+/* Files opened from this device */
+.open-file {
+  margin-top: 16px;
+}
+
+.open-file .secondary-button,
+.my-files__remove {
+  padding: 10px 20px;
+  font-size: 0.875rem;
+}
+
+.open-file__message {
+  margin: 10px 0 0;
+  color: #ffd5e2;
+  font-size: 0.875rem;
+}
+
+.my-files {
+  max-width: 1280px;
+  margin: 56px auto 0;
+}
+
+.my-files h2 {
+  margin: 0 0 6px;
+  font-size: 1.3rem;
+}
+
+.my-files .reading-list {
+  margin-top: 16px;
+}
+
 /* Reader settings */
 .reader__settings {
   display: flex;

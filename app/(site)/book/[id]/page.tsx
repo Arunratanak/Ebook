@@ -130,6 +130,12 @@ function FreeBook({ entry }: { entry: CatalogBook }) {
   );
 }
 
+const openLibraryLabels = {
+  public: "Read on Open Library",
+  borrowable: "Borrow on Open Library",
+  none: "View on Open Library",
+};
+
 async function ModernBook({ id }: { id: string }) {
   const work = await loadWork(id);
   if (work === null) notFound();
@@ -147,12 +153,18 @@ async function ModernBook({ id }: { id: string }) {
       actions={
         <>
           <a href={`https://openlibrary.org/works/${id}`} className="primary-button">
-            Find on Open Library
+            {openLibraryLabels[work.access ?? "none"]}
           </a>
           <SaveButton book={work.book} />
         </>
       }
     >
+      {work.access === "borrowable" && (
+        <p className="book-details__note">
+          Borrowing is free with an Open Library account. Pick an edition there to check its
+          language and whether a copy is available.
+        </p>
+      )}
       <p className="book-details__synopsis">
         {work.description ?? "No synopsis is available for this book."}
       </p>

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRef } from "react";
-import type { Book } from "../lib/types";
+import { bookHref as defaultHref, type Book } from "../lib/types";
 import BookCover from "./bookCover";
 
 type BookRowProps = {
@@ -53,7 +53,7 @@ export default function BookRow({ title, books, href, ranked, bookHref, progress
                   {index + 1}
                 </span>
               )}
-              <Link href={bookHref?.(book) ?? `/book/${book.id}`} className="row-book">
+              <Link href={(bookHref ?? defaultHref)(book)} className="row-book">
                 <BookCover book={book} />
                 {progress && (
                   <span

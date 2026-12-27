@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { clearProgress, useProgress } from "../lib/storage";
+import { bookHref } from "../lib/types";
 
 export default function ReadingDashboard() {
   const progress = useProgress();
@@ -24,7 +25,7 @@ export default function ReadingDashboard() {
               const percent = Math.round(fraction * 100);
               return (
                 <li key={book.id}>
-                  <Link href={`/book/${book.id}`}>{book.title}</Link>
+                  <Link href={bookHref(book)}>{book.title}</Link>
                   <span className="book-details__note">
                     {percent}% read · last opened {new Date(updatedAt).toLocaleDateString()}
                   </span>

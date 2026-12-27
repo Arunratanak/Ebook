@@ -9,7 +9,8 @@ There are no accounts: My List and reading progress stay in the browser.
 | Source | Used for |
 |---|---|
 | [Project Gutenberg](https://www.gutenberg.org) | The catalog, covers and EPUB files. Everything readable on Folio comes from here. |
-| [Open Library](https://openlibrary.org) | Synopses, and details of modern books, which are listed in search but can't be read here. |
+| [Open Library](https://openlibrary.org) | Synopses, and details of modern books, which are listed in search but can't be read here. Books it lends are marked "Borrow". |
+| The reader's own files | EPUB, PDF, MOBI, AZW3, FB2 and CBZ files opened from the device. They are kept in the browser (IndexedDB) and never uploaded. Scripts inside them are blocked. |
 
 The catalog is a local copy of Project Gutenberg's official feed, stored in
 `data/catalog.json.gz`, so browsing and searching don't depend on another
@@ -32,13 +33,13 @@ other countries before publishing the site there.
 | `/search?q=` | Search by title, author, genre or subject |
 | `/book/[id]` | Book details. `id` is a Gutenberg number or an Open Library work id |
 | `/read/[id]` | Reader, using foliate-js (vendored in `public/foliate-js`) |
-| `/saved` | My List |
+| `/saved` | My List and files opened from the device |
 | `/profile` | Reading history |
 | `GET /api/books/[id]/epub` | Fetches a catalog book's EPUB from Project Gutenberg |
 
 ## Not built yet
 
-Highlights, definitions, uploads, reading stats, offline use (PWA) and
+Highlights, definitions, reading stats, offline use (PWA) and
 automated tests.
 
 ## Getting Started

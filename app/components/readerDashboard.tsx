@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { readProgress, readStored, saveProgress, useStoredValue, writeStored } from "../lib/storage";
-import type { Book } from "../lib/types";
+import { isLocalId, type Book } from "../lib/types";
 
 // foliate-js is vendored in public/foliate-js (it is not an npm package), so
 // it is loaded at runtime from the public URL. The import below is marked
@@ -32,7 +32,7 @@ type TocItem = { label?: string; href?: string; subitems?: TocItem[] | null };
 
 type FoliateView = HTMLElement & {
   book: { toc?: TocItem[] | null };
-  renderer: { setStyles?(css: string): void };
+  renderer: HTMLElement & { setStyles?(css: string): void };
   open(file: File): Promise<void>;
   init(options: { lastLocation?: string; showTextStart?: boolean }): Promise<void>;
   close(): void;
@@ -49,6 +49,10 @@ type RelocateDetail = {
 };
 
 type ReaderStatus = "loading" | "ready" | "error";
+
+async function isPdf(file: File): Promise<boolean> {
+  return (await file.slice(0, 5).text()) === "%PDF-";
+}
 
 function parseTheme(value: string | null | undefined): ThemeName {
   return value && Object.hasOwn(themes, value) ? (value as ThemeName) : "dark";
@@ -107,13 +111,29 @@ function loadBookFile(id: string): Promise<Blob> {
   return pending;
 }
 
-export default function ReaderDashboard({ book }: { book: Book }) {
+// Links to other sites open in a new tab. Anything else that leaves the book,
+// such as a javascript: link, is ignored.
+function handleExternalLink(event: Event) {
+  event.preventDefault();
+  const { href_: href } = (event as CustomEvent<{ href_: string }>).detail;
+  if (/^https?:/i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
+}
+
+type ReaderDashboardProps = {
+  book: Book;
+  /** The book itself, for files opened from this device. */
+  file?: File;
+};
+
+export default function ReaderDashboard({ book, file: localFile }: ReaderDashboardProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<FoliateView | null>(null);
   const [status, setStatus] = useState<ReaderStatus>("loading");
   const [errorMessage, setErrorMessage] = useState("");
   const [fraction, setFraction] = useState(0);
   const [chapter, setChapter] = useState<{ label?: string; href?: string } | null>(null);
+  // PDFs and comics have fixed pages, so their text cannot be resized.
+  const [resizable, setResizable] = useState(true);
   const [toc, setToc] = useState<{ label: string; href: string }[]>([]);
 
   const themeName = parseTheme(useStoredValue(THEME_KEY));
@@ -167,17 +187,17 @@ export default function ReaderDashboard({ book }: { book: Book }) {
 
     const start = async () => {
       try {
-        const [blob] = await Promise.all([
-          loadBookFile(id),
+        const [file] = await Promise.all([
+          // foliate-js detects some formats from the file name.
+          localFile ?? loadBookFile(id).then((blob) => new File([blob], `${id}.epub`)),
           import(/* webpackIgnore: true */ /* turbopackIgnore: true */ FOLIATE_VIEW_MODULE),
         ]);
         if (cancelled) return;
 
-        // foliate-js detects formats from the file name, so keep the extension.
-        const file = new File([blob], `${id}.epub`);
         view = document.createElement("foliate-view") as FoliateView;
         view.addEventListener("relocate", handleRelocate);
         view.addEventListener("load", handleLoad);
+        view.addEventListener("external-link", handleExternalLink);
         stage.append(view);
         viewRef.current = view;
 
@@ -186,6 +206,11 @@ export default function ReaderDashboard({ book }: { book: Book }) {
         view.renderer.setStyles?.(
           bookStyles(parseTheme(readStored(THEME_KEY)), parseTextSize(readStored(TEXT_SIZE_KEY))),
         );
+        setResizable(Boolean(view.renderer.setStyles));
+        // A file could come from anywhere, so scripts inside it must not run.
+        // PDFs are exempt: foliate-js draws their pages itself, on a canvas,
+        // and browsers hide canvases where scripts are off.
+        if (localFile && !(await isPdf(localFile))) view.renderer.setAttribute("no-scripts", "");
         setToc(flattenToc(view.book.toc));
 
         // open() only parses the book. init() renders the saved place, or the
@@ -213,7 +238,7 @@ export default function ReaderDashboard({ book }: { book: Book }) {
       view?.close();
       view?.remove();
     };
-  }, [id, title, author, coverUrl, readable]);
+  }, [id, title, author, coverUrl, readable, localFile]);
 
   useEffect(() => {
     if (status === "ready") viewRef.current?.renderer.setStyles?.(bookStyles(themeName, textSize));
@@ -226,7 +251,7 @@ export default function ReaderDashboard({ book }: { book: Book }) {
   return (
     <div className="reader">
       <header className="reader__header">
-        <Link href={`/book/${id}`} className="search-back" aria-label={`Close and go to details of ${title}`}>
+        <Link href={isLocalId(id) ? "/saved" : `/book/${id}`} className="search-back" aria-label={`Close ${title}`}>
           <span aria-hidden="true">←</span>
           Close
         </Link>
@@ -267,7 +292,7 @@ export default function ReaderDashboard({ book }: { book: Book }) {
             type="button"
             className="reader__size"
             aria-label="Decrease text size"
-            disabled={sizeIndex === 0}
+            disabled={!resizable || sizeIndex === 0}
             onClick={() => writeStored(TEXT_SIZE_KEY, String(textSizes[sizeIndex - 1]))}
           >
             A−
@@ -276,7 +301,7 @@ export default function ReaderDashboard({ book }: { book: Book }) {
             type="button"
             className="reader__size"
             aria-label="Increase text size"
-            disabled={sizeIndex === textSizes.length - 1}
+            disabled={!resizable || sizeIndex === textSizes.length - 1}
             onClick={() => writeStored(TEXT_SIZE_KEY, String(textSizes[sizeIndex + 1]))}
           >
             A+

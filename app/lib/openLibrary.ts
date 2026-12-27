@@ -12,10 +12,13 @@ type SearchDoc = {
   author_name?: string[];
   cover_i?: number;
   first_publish_year?: number;
+  /** "public" and "borrowable" books can be read on Open Library. */
+  ebook_access?: string;
 };
 
 export type WorkDetails = {
   book: Book;
+  access: "public" | "borrowable" | null;
   year: number | null;
   description: string | null;
   subjects: string[];
@@ -30,9 +33,13 @@ async function getJson<T>(path: string): Promise<T> {
 async function searchDocs(params: Record<string, string>): Promise<SearchDoc[]> {
   const query = new URLSearchParams({
     ...params,
-    fields: "key,title,author_name,cover_i,first_publish_year",
+    fields: "key,title,author_name,cover_i,first_publish_year,ebook_access",
   });
   return (await getJson<{ docs: SearchDoc[] }>(`/search.json?${query}`)).docs;
+}
+
+function getAccess({ ebook_access: access }: SearchDoc): WorkDetails["access"] {
+  return access === "public" || access === "borrowable" ? access : null;
 }
 
 function toBook(doc: SearchDoc): Book {
@@ -42,6 +49,7 @@ function toBook(doc: SearchDoc): Book {
     author: doc.author_name?.[0] ?? "",
     coverUrl: doc.cover_i ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg` : null,
     readable: false,
+    borrowable: getAccess(doc) !== null,
   };
 }
 
@@ -94,6 +102,7 @@ export async function getWork(id: string): Promise<WorkDetails | null> {
   const work = await getJson<{ description?: unknown; subjects?: string[] }>(`/works/${id}.json`);
   return {
     book: toBook(doc),
+    access: getAccess(doc),
     year: doc.first_publish_year ?? null,
     description: cleanDescription(work.description),
     subjects: (work.subjects ?? []).slice(0, 5),

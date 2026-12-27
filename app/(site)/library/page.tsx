@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Form from "next/form";
 import { Suspense } from "react";
 import BookGrid from "@/app/components/bookGrid";
+import OpenFileButton from "@/app/components/openFileButton";
 import Pagination, { PAGE_SIZE, parsePage } from "@/app/components/pagination";
 import { browseBooks, type BookKind, type SortOrder } from "@/app/lib/catalog";
 import { genres, isGenre } from "@/app/lib/genres";
@@ -84,6 +85,7 @@ export default function LibraryPage({ searchParams }: Props) {
     <main className="search-dashboard">
       <header className="page-header">
         <h1 className="page-header__title">Library</h1>
+        <OpenFileButton />
       </header>
       <Suspense fallback={<p className="result-count">Loading books...</p>}>
         <LibraryResults searchParams={searchParams} />

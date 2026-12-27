@@ -64,7 +64,7 @@ async function SearchResults({ searchParams }: Pick<Props, "searchParams">) {
           {page === 1 && (
             <section className="search-section" aria-labelledby="modern-results">
               <h2 id="modern-results">More on Open Library</h2>
-              <p className="result-count">Details only. These can’t be read on Folio.</p>
+              <p className="result-count">These can’t be read on Folio, but you can borrow the ones marked “Borrow” from Open Library.</p>
               <Suspense key={query} fallback={<p className="result-count">Searching Open Library...</p>}>
                 <OpenLibraryResults query={query} />
               </Suspense>
