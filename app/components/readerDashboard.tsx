@@ -1,41 +1,103 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import { readProgress, readStored, saveProgress, useStoredValue, writeStored } from "../lib/storage";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { drawMark, getLineBoxes } from "../lib/drawMark";
+import {
+  createItemId,
+  getNotesKey,
+  readNotes,
+  saveNotes,
+  useMarker,
+  useNotes,
+  type Highlight,
+  type NoteItem,
+} from "../lib/notes";
+import {
+  bookStyles,
+  getColors,
+  marginOptions,
+  readReaderSettings,
+  updateReaderSettings,
+  useReaderSettings,
+  type ReaderSettings,
+} from "../lib/readerSettings";
+import { readProgress, saveProgress } from "../lib/storage";
 import { bookHref, isLocalId, type Book } from "../lib/types";
+import MarkMenu, { type MarkMenuPosition } from "./markMenu";
+import NotebookPanel from "./notebookPanel";
+import ReaderSettingsPanel from "./readerSettingsPanel";
 
 // foliate-js is vendored in public/foliate-js (it is not an npm package), so
 // it is loaded at runtime from the public URL. The import below is marked
 // webpackIgnore/turbopackIgnore so the bundler leaves that URL alone.
 const FOLIATE_VIEW_MODULE: string = "/foliate-js/view.js";
+const FOLIATE_CFI_MODULE: string = "/foliate-js/epubcfi.js";
 
 const PREV_KEYS = new Set(["ArrowLeft", "ArrowUp", "PageUp"]);
 const NEXT_KEYS = new Set(["ArrowRight", "ArrowDown", "PageDown"]);
 
-const THEME_KEY = "folio:theme";
-const TEXT_SIZE_KEY = "folio:text-size";
+const SETTINGS_PANEL_ID = "reader-settings";
+const NOTEBOOK_PANEL_ID = "reader-notebook";
 
-const themes = {
-  dark: { label: "Dark", text: "#eadfe8", background: "#1a0b1b", link: "#f3a3da", scheme: "dark" },
-  sepia: { label: "Sepia", text: "#43321f", background: "#f4ead5", link: "#8a4b14", scheme: "light" },
-  light: { label: "Light", text: "#241a24", background: "#fdfcfd", link: "#7c2f8f", scheme: "light" },
-} as const;
-
-type ThemeName = keyof typeof themes;
-
-/** Percentages of the book's own text size. */
-const textSizes = [80, 90, 100, 115, 130, 150, 175];
-const DEFAULT_TEXT_SIZE = 115;
+/** How far one press of an up or down arrow scrolls, in pixels. */
+const ARROW_SCROLL = 120;
+/** A pause this long means the reader started a new scroll, in milliseconds. */
+const WHEEL_PAUSE = 250;
+/** How long settings must stay the same before the place is restored, in milliseconds. */
+const SETTLE_DELAY = 300;
+/** How long a selection must stay the same before its menu shows, in milliseconds. */
+const SELECTION_DELAY = 250;
+/** Narrower than this, menus are docked at the bottom and panels close after use. */
+const SMALL_SCREEN = 768;
+/** Room to leave for each menu, in pixels. */
+const MENU_WIDTH = 330;
+const SELECTION_MENU_HEIGHT = 120;
+const EDIT_MENU_HEIGHT = 260;
+const BOOKMARK_TEXT_LENGTH = 140;
 
 type TocItem = { label?: string; href?: string; subitems?: TocItem[] | null };
 
+type ParsedBook = { toc?: TocItem[] | null; rendition?: { layout?: string; spread?: string } };
+
+type FoliateModule = { makeBook(file: File): Promise<ParsedBook> };
+
+/** Compares and shortens EPUB CFIs, which are exact places in a book. */
+type CfiModule = {
+  compare(a: string, b: string): number;
+  collapse(cfi: string, toEnd?: boolean): string;
+};
+
+type FoliateRenderer = HTMLElement & {
+  /** Missing for PDFs and comics, which have fixed pages. */
+  setStyles?(css: string): void;
+  // The visible part of the chapter and its full length, in pixels.
+  start: number;
+  end: number;
+  viewSize: number;
+  goTo(target: unknown): Promise<void>;
+  getContents(): { doc: Document; index?: number }[];
+};
+
+/** foliate-js identifies annotations by their CFI, as "value". */
+type DrawnMark = { value: string; mark: Highlight };
+
 type FoliateView = HTMLElement & {
-  book: { toc?: TocItem[] | null };
-  renderer: HTMLElement & { setStyles?(css: string): void };
-  open(file: File): Promise<void>;
+  book: ParsedBook;
+  renderer: FoliateRenderer;
+  lastLocation?: { cfi?: string; range?: Range | null } | null;
+  /** Draws an annotation, through a draw-annotation event, if its chapter is open. */
+  addAnnotation(annotation: DrawnMark): Promise<unknown>;
+  deleteAnnotation(annotation: { value: string }): Promise<unknown>;
+  getCFI(index: number, range?: Range): string;
+  getProgressOf(index: number, range: Range): { tocItem?: { label?: string } | null };
+  deselect(): void;
+  resolveNavigation(target: string): unknown;
+  open(book: ParsedBook): Promise<void>;
   init(options: { lastLocation?: string; showTextStart?: boolean }): Promise<void>;
   close(): void;
+  prev(distance?: number): Promise<void>;
+  next(distance?: number): Promise<void>;
   goLeft(): Promise<void>;
   goRight(): Promise<void>;
   goTo(target: string): Promise<unknown>;
@@ -48,39 +110,59 @@ type RelocateDetail = {
   tocItem?: { label?: string; href?: string } | null;
 };
 
+/** The menu for a new selection, or for a highlight that was tapped. */
+type OpenMenu = { position: MarkMenuPosition } & (
+  | { type: "selection"; cfi: string; text: string; chapter: string }
+  | { type: "edit"; itemId: string }
+);
+
 type ReaderStatus = "loading" | "ready" | "error";
 
 async function isPdf(file: File): Promise<boolean> {
   return (await file.slice(0, 5).text()) === "%PDF-";
 }
 
-function parseTheme(value: string | null | undefined): ThemeName {
-  return value && Object.hasOwn(themes, value) ? (value as ThemeName) : "dark";
+/** Applies the settings to a book that is open. */
+function applySettings({ renderer }: FoliateView, settings: ReaderSettings) {
+  if (!renderer.setStyles) return;
+  const { gap, lineWidth } = marginOptions[settings.margins];
+  renderer.setStyles(bookStyles(settings));
+  renderer.setAttribute("flow", settings.scrolled ? "scrolled" : "paginated");
+  renderer.setAttribute("max-column-count", String(settings.columns));
+  renderer.setAttribute("gap", gap);
+  // Last, because this is the one that makes foliate-js lay the page out again.
+  renderer.setAttribute("max-inline-size", lineWidth);
 }
 
-function parseTextSize(value: string | null | undefined): number {
-  return textSizes.includes(Number(value)) ? Number(value) : DEFAULT_TEXT_SIZE;
+/** Next to the marked text if there is room, or null for the bottom of the page. */
+function getMenuPosition(stage: HTMLElement, range: Range, menuHeight: number): MarkMenuPosition {
+  const frame = range.startContainer.ownerDocument?.defaultView?.frameElement;
+  const area = stage.getBoundingClientRect();
+  // Phones show their own menu next to the text.
+  if (!frame || area.width < SMALL_SCREEN || window.matchMedia("(pointer: coarse)").matches) return null;
+
+  const offset = frame.getBoundingClientRect();
+  const x = offset.left - area.left;
+  const y = offset.top - area.top;
+  const visible = getLineBoxes(range).filter((line) => line.right + x > 0 && line.left + x < area.width);
+  const first = visible[0];
+  const last = visible.at(-1);
+  if (!first || !last) return null;
+
+  const place = (line: typeof first) => {
+    const center = (line.left + line.right) / 2 + x;
+    return Math.max(12, Math.min(area.width - MENU_WIDTH - 12, center - MENU_WIDTH / 2));
+  };
+  const top = first.top + y;
+  if (top > menuHeight) return { left: place(first), bottom: area.height - top + 10 };
+  const bottom = last.bottom + y;
+  if (bottom + menuHeight < area.height) return { left: place(last), top: bottom + 10 };
+  return null;
 }
 
-function bookStyles(themeName: ThemeName, textSize: number): string {
-  const theme = themes[themeName];
-  return `
-    html {
-      color-scheme: ${theme.scheme};
-      color: ${theme.text} !important;
-      background: ${theme.background} !important;
-      font-size: ${textSize}% !important;
-    }
-    body { font-family: Georgia, serif; }
-    body, body * {
-      color: inherit !important;
-      background-color: transparent !important;
-    }
-    a:any-link { color: ${theme.link} !important; }
-    p, li, blockquote, dd { line-height: 1.6; }
-    img, svg { max-width: 100%; }
-    pre { white-space: pre-wrap !important; }
-  `;
+/** Which ends of the chapter are in view, when scrolling. */
+function chapterEdges({ start, end, viewSize }: FoliateRenderer) {
+  return { atStart: start <= 2, atEnd: viewSize - end <= 2 };
 }
 
 function flattenToc(items: TocItem[] | null | undefined, depth = 0): { label: string; href: string }[] {
@@ -132,17 +214,34 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
   const [errorMessage, setErrorMessage] = useState("");
   const [fraction, setFraction] = useState(0);
   const [chapter, setChapter] = useState<{ label?: string; href?: string } | null>(null);
-  // PDFs and comics have fixed pages, so their text cannot be resized.
-  const [resizable, setResizable] = useState(true);
+  const [fixedPages, setFixedPages] = useState(false);
   const [toc, setToc] = useState<{ label: string; href: string }[]>([]);
+  const [openPanel, setOpenPanel] = useState<"settings" | "notebook" | null>(null);
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const [message, setMessage] = useState("");
+  const [cfiTools, setCfiTools] = useState<CfiModule | null>(null);
+  const [pageCfi, setPageCfi] = useState<string>();
+  const [edges, setEdges] = useState({ atStart: false, atEnd: false });
+  // Changed to open the book again, which is how fixed pages are laid out anew.
+  const [openCount, setOpenCount] = useState(0);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const notebookButtonRef = useRef<HTMLButtonElement>(null);
 
-  const themeName = parseTheme(useStoredValue(THEME_KEY));
-  const textSize = parseTextSize(useStoredValue(TEXT_SIZE_KEY));
-  const sizeIndex = textSizes.indexOf(textSize);
+  // foliate-js can slip back a page when the layout changes. This remembers
+  // the real place, and where the page ended up after it was last restored.
+  const placeRef = useRef<{ cfi?: string; restoredAt?: string; changing: boolean }>({ changing: false });
+  const appliedSettingsRef = useRef("");
+
+  const settings = useReaderSettings();
+  const scrolling = settings.scrolled && !fixedPages;
 
   // The server creates a new book object on every navigation, so depend on
   // its values to avoid reopening the same book.
   const { id, title, author, coverUrl, readable } = book;
+
+  const notesKey = getNotesKey(id, localFile);
+  const notes = useNotes(notesKey);
+  const marker = useMarker();
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -152,12 +251,20 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
     let opened = false;
     let view: FoliateView | null = null;
 
+    let currentCfi: string | undefined;
     const handleRelocate = (event: Event) => {
       const detail = (event as CustomEvent<RelocateDetail>).detail;
       const position = detail.fraction ?? 0;
       setFraction(position);
       setChapter(detail.tocItem ?? null);
-      if (opened && detail.cfi) {
+      if (view?.renderer.setStyles) setEdges(chapterEdges(view.renderer));
+      if (detail.cfi !== currentCfi) {
+        currentCfi = detail.cfi;
+        setPageCfi(detail.cfi);
+        // The text has moved. Someone may be typing a note, so only move that.
+        setMenu((open) => (open?.type === "edit" ? { ...open, position: null } : null));
+      }
+      if (opened && detail.cfi && !placeRef.current.changing) {
         saveProgress({
           book: { id, title, author, coverUrl, readable },
           location: detail.cfi,
@@ -166,10 +273,26 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
       }
     };
 
+    const isScrolling = () => view?.renderer.getAttribute("flow") === "scrolled";
+
     const handleKeydown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpenPanel(null);
+        setMenu(null);
+        return;
+      }
       // Let the slider and menus keep their native arrow-key behaviour.
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
-      if (PREV_KEYS.has(event.key)) {
+      if (
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLSelectElement ||
+        event.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      if (isScrolling() && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        event.preventDefault();
+        void (event.key === "ArrowUp" ? view?.prev(ARROW_SCROLL) : view?.next(ARROW_SCROLL));
+      } else if (PREV_KEYS.has(event.key)) {
         event.preventDefault();
         void viewRef.current?.goLeft();
       } else if (NEXT_KEYS.has(event.key)) {
@@ -178,35 +301,124 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
       }
     };
 
-    // Key events inside a section's iframe do not reach the parent window,
+    // Scrolling stops at the end of a chapter. Scrolling again from there
+    // moves on, so nobody is carried into the next chapter by accident.
+    let lastWheel = -Infinity;
+    const handleWheel = (event: WheelEvent) => {
+      // Not event.timeStamp, which counts from when each section was loaded.
+      const now = performance.now();
+      const isNewScroll = now - lastWheel > WHEEL_PAUSE;
+      lastWheel = now;
+      if (!view || !isNewScroll || event.ctrlKey || !isScrolling()) return;
+      const { atStart, atEnd } = chapterEdges(view.renderer);
+      if (event.deltaY > 0 && atEnd) void view.next();
+      if (event.deltaY < 0 && atStart) void view.prev();
+    };
+    const closePopups = () => {
+      setOpenPanel(null);
+      setMenu(null);
+    };
+
+    // Shows the menu once a selection is finished, by mouse or by touch.
+    const watchSelection = (doc: Document, index: number) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let pointerDown = false;
+      const showMenu = () => {
+        const selection = doc.getSelection();
+        if (cancelled || pointerDown || !view || !selection?.rangeCount || selection.isCollapsed) return;
+        const range = selection.getRangeAt(0);
+        const text = selection.toString().trim();
+        if (!text) return;
+        setMenu({
+          type: "selection",
+          cfi: view.getCFI(index, range),
+          text,
+          chapter: view.getProgressOf(index, range).tocItem?.label?.trim() ?? "",
+          position: getMenuPosition(stage, range, SELECTION_MENU_HEIGHT),
+        });
+      };
+      const schedule = () => {
+        clearTimeout(timer);
+        timer = setTimeout(showMenu, SELECTION_DELAY);
+      };
+      const release = () => {
+        pointerDown = false;
+        schedule();
+      };
+      doc.addEventListener("pointerdown", () => {
+        pointerDown = true;
+      });
+      doc.addEventListener("pointerup", release);
+      doc.addEventListener("pointercancel", release);
+      doc.addEventListener("selectionchange", schedule);
+    };
+
+    const drawMarks = () => {
+      for (const item of readNotes(notesKey)) {
+        if (item.type !== "highlight") continue;
+        view
+          ?.addAnnotation({ value: item.cfi, mark: item })
+          .catch((error: unknown) => console.error("Could not draw a highlight:", error));
+      }
+    };
+    const handleDraw = (event: Event) => {
+      const { draw, annotation, range } = (
+        event as CustomEvent<{ draw: (shape: () => SVGElement) => void; annotation: DrawnMark; range: Range }>
+      ).detail;
+      draw(() => drawMark(range, annotation.mark));
+    };
+    const handleMarkTap = (event: Event) => {
+      const { value, range } = (event as CustomEvent<{ value: string; range: Range }>).detail;
+      // Selecting text inside a highlight also ends with a click on it.
+      if (!range.startContainer.ownerDocument?.getSelection()?.isCollapsed) return;
+      const item = readNotes(notesKey).find(({ type, cfi }) => type === "highlight" && cfi === value);
+      if (item) setMenu({ type: "edit", itemId: item.id, position: getMenuPosition(stage, range, EDIT_MENU_HEIGHT) });
+    };
+
+    // Events inside a section's iframe do not reach the parent window,
     // so each newly loaded section document needs its own listener.
     const handleLoad = (event: Event) => {
-      const { doc } = (event as CustomEvent<{ doc: Document }>).detail;
+      const { doc, index } = (event as CustomEvent<{ doc: Document; index: number }>).detail;
       doc.addEventListener("keydown", handleKeydown);
+      doc.addEventListener("wheel", handleWheel, { passive: true });
+      doc.addEventListener("pointerdown", closePopups);
+      // foliate-js cannot draw on fixed pages.
+      if (view?.renderer.setStyles) watchSelection(doc, index);
     };
 
     const start = async () => {
       try {
-        const [file] = await Promise.all([
+        const [file, { makeBook }, cfiModule] = await Promise.all([
           // foliate-js detects some formats from the file name.
           localFile ?? loadBookFile(id).then((blob) => new File([blob], `${id}.epub`)),
-          import(/* webpackIgnore: true */ /* turbopackIgnore: true */ FOLIATE_VIEW_MODULE),
+          import(/* webpackIgnore: true */ /* turbopackIgnore: true */ FOLIATE_VIEW_MODULE) as Promise<FoliateModule>,
+          import(/* webpackIgnore: true */ /* turbopackIgnore: true */ FOLIATE_CFI_MODULE) as Promise<CfiModule>,
         ]);
         if (cancelled) return;
 
+        setCfiTools(cfiModule);
         view = document.createElement("foliate-view") as FoliateView;
         view.addEventListener("relocate", handleRelocate);
         view.addEventListener("load", handleLoad);
         view.addEventListener("external-link", handleExternalLink);
+        view.addEventListener("create-overlay", drawMarks);
+        view.addEventListener("draw-annotation", handleDraw);
+        view.addEventListener("show-annotation", handleMarkTap);
         stage.append(view);
         viewRef.current = view;
 
-        await view.open(file);
+        const parsed = await makeBook(file);
         if (cancelled) return;
-        view.renderer.setStyles?.(
-          bookStyles(parseTheme(readStored(THEME_KEY)), parseTextSize(readStored(TEXT_SIZE_KEY))),
-        );
-        setResizable(Boolean(view.renderer.setStyles));
+        const initialSettings = readReaderSettings();
+        if (parsed.rendition?.layout === "pre-paginated" && initialSettings.columns === 1) {
+          parsed.rendition.spread = "none";
+        }
+        await view.open(parsed);
+        if (cancelled) return;
+        applySettings(view, initialSettings);
+        appliedSettingsRef.current = JSON.stringify(initialSettings);
+        placeRef.current = { changing: false };
+        setFixedPages(!view.renderer.setStyles);
         // A file could come from anywhere, so scripts inside it must not run.
         // PDFs are exempt: foliate-js draws their pages itself, on a canvas,
         // and browsers hide canvases where scripts are off.
@@ -229,20 +441,193 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
     };
 
     window.addEventListener("keydown", handleKeydown);
+    stage.addEventListener("wheel", handleWheel, { passive: true });
     void start();
 
     return () => {
       cancelled = true;
       window.removeEventListener("keydown", handleKeydown);
+      stage.removeEventListener("wheel", handleWheel);
       viewRef.current = null;
       view?.close();
       view?.remove();
     };
-  }, [id, title, author, coverUrl, readable, localFile]);
+  }, [id, title, author, coverUrl, readable, localFile, notesKey, openCount]);
 
   useEffect(() => {
-    if (status === "ready") viewRef.current?.renderer.setStyles?.(bookStyles(themeName, textSize));
-  }, [status, themeName, textSize]);
+    const view = viewRef.current;
+    const key = JSON.stringify(settings);
+    if (status !== "ready" || !view?.renderer.setStyles || appliedSettingsRef.current === key) return;
+    appliedSettingsRef.current = key;
+
+    const place = placeRef.current;
+    if (!place.changing) {
+      const current = view.lastLocation?.cfi;
+      // Keeps the older place if nobody has moved since it was restored.
+      if (!place.cfi || current !== place.restoredAt) place.cfi = current;
+      place.changing = true;
+    }
+    applySettings(view, settings);
+
+    const timer = setTimeout(async () => {
+      // A new font changes where the pages break.
+      await view.renderer.getContents()[0]?.doc.fonts.ready;
+      if (viewRef.current !== view || appliedSettingsRef.current !== key) return;
+      place.changing = false;
+      if (place.cfi) await view.renderer.goTo(view.resolveNavigation(place.cfi));
+      place.restoredAt = view.lastLocation?.cfi;
+    }, SETTLE_DELAY);
+    return () => clearTimeout(timer);
+  }, [status, settings]);
+
+  const changeColumns = (columns: 1 | 2) => {
+    updateReaderSettings({ columns });
+    if (fixedPages) {
+      setStatus("loading");
+      setOpenCount((count) => count + 1);
+    }
+  };
+
+  const sortedNotes = useMemo(() => {
+    if (!cfiTools) return notes;
+    return notes.toSorted((a, b) => {
+      try {
+        return cfiTools.compare(a.cfi, b.cfi);
+      } catch {
+        return 0; // A damaged place in a restored backup.
+      }
+    });
+  }, [notes, cfiTools]);
+
+  const pageBookmarks = useMemo(() => {
+    if (!cfiTools || !pageCfi) return [];
+    const start = cfiTools.collapse(pageCfi);
+    const end = cfiTools.collapse(pageCfi, true);
+    return notes.filter(({ type, cfi }) => {
+      if (type !== "bookmark") return false;
+      try {
+        return cfi === start || (cfiTools.compare(cfi, start) >= 0 && cfiTools.compare(cfi, end) < 0);
+      } catch {
+        return false;
+      }
+    });
+  }, [notes, cfiTools, pageCfi]);
+
+  // Keeps the highlights on the page the same as the saved ones.
+  const drawnRef = useRef<NoteItem[]>([]);
+  useEffect(() => {
+    const view = viewRef.current;
+    const previous = drawnRef.current;
+    drawnRef.current = notes;
+    if (!view?.renderer?.setStyles) return;
+    const report = (error: unknown) => console.error("Could not draw a highlight:", error);
+    for (const item of previous) {
+      const isGone = !notes.some(({ cfi, type }) => type === "highlight" && cfi === item.cfi);
+      if (item.type === "highlight" && isGone) view.deleteAnnotation({ value: item.cfi }).catch(report);
+    }
+    for (const item of notes) {
+      const old = previous.find((other) => other.id === item.id);
+      if (item.type === "highlight" && old?.updatedAt !== item.updatedAt) {
+        view.addAnnotation({ value: item.cfi, mark: item }).catch(report);
+      }
+    }
+  }, [notes]);
+
+  const save = (items: NoteItem[]) => {
+    const saved = saveNotes(notesKey, book, items);
+    setMessage(saved ? "" : "This could not be saved. The browser’s storage is full or blocked.");
+    return saved;
+  };
+
+  const updateMark = (itemId: string, changes: Partial<Pick<Highlight, "style" | "color" | "note">>) => {
+    save(
+      readNotes(notesKey).map((item) =>
+        item.id === itemId && item.type === "highlight" ? { ...item, ...changes, updatedAt: Date.now() } : item,
+      ),
+    );
+  };
+
+  const markSelection = (look: Pick<Highlight, "style" | "color">, addNote: boolean) => {
+    if (menu?.type !== "selection") return;
+    const { cfi, text, chapter: label } = menu;
+    const items = readNotes(notesKey);
+    const now = Date.now();
+    // Marking the same words again changes the mark that is there.
+    const existing = items.find((item) => item.type === "highlight" && item.cfi === cfi);
+    const itemId = existing?.id ?? createItemId();
+    const saved = existing
+      ? save(items.map((item) => (item === existing ? { ...existing, ...look, updatedAt: now } : item)))
+      : save([
+          ...items,
+          { type: "highlight", id: itemId, cfi, text, chapter: label, note: "", ...look, createdAt: now, updatedAt: now },
+        ]);
+    viewRef.current?.deselect();
+    setMenu(saved && addNote ? { type: "edit", itemId, position: null } : null);
+  };
+
+  const deleteItem = (item: NoteItem) => {
+    if (item.type === "highlight" && item.note && !window.confirm("Delete this highlight and its note?")) return;
+    if (save(readNotes(notesKey).filter(({ id: otherId }) => otherId !== item.id))) setMenu(null);
+  };
+
+  const toggleBookmark = () => {
+    if (!cfiTools || !pageCfi) return;
+    const items = readNotes(notesKey);
+    if (pageBookmarks.length > 0) {
+      const removed = new Set(pageBookmarks.map((item) => item.id));
+      save(items.filter((item) => !removed.has(item.id)));
+      return;
+    }
+    const pageText = viewRef.current?.lastLocation?.range?.toString().replace(/\s+/g, " ").trim() ?? "";
+    const now = Date.now();
+    save([
+      ...items,
+      {
+        type: "bookmark",
+        id: createItemId(),
+        cfi: cfiTools.collapse(pageCfi),
+        text: pageText.slice(0, BOOKMARK_TEXT_LENGTH) || `${Math.round(fraction * 100)}% of the book`,
+        chapter: chapter?.label?.trim() ?? "",
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+  };
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setMessage("Copied.");
+    } catch {
+      setMessage("The browser did not allow copying.");
+    }
+    setMenu(null);
+  };
+
+  const openItem = async (item: NoteItem, edit: boolean) => {
+    const isSmall = (stageRef.current?.clientWidth ?? 0) < SMALL_SCREEN;
+    if (edit || isSmall) setOpenPanel(null);
+    await viewRef.current?.goTo(item.cfi);
+    setMenu(edit ? { type: "edit", itemId: item.id, position: null } : null);
+  };
+
+  const togglePanel = (panel: "settings" | "notebook") => {
+    setOpenPanel(openPanel === panel ? null : panel);
+    setMenu(null);
+  };
+
+  // Clears "Copied." and storage messages by themselves.
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(""), 4000);
+    return () => clearTimeout(timer);
+  }, [message]);
+
+  const editedMark =
+    menu?.type === "edit"
+      ? notes.find((item): item is Highlight => item.type === "highlight" && item.id === menu.itemId)
+      : undefined;
+  const isBookmarked = pageBookmarks.length > 0;
 
   const isReady = status === "ready";
   const percent = Math.round(fraction * 100);
@@ -276,45 +661,107 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
               ))}
             </select>
           )}
-          <select
-            aria-label="Theme"
-            className="search-form__select"
-            value={themeName}
-            onChange={(event) => writeStored(THEME_KEY, event.target.value)}
-          >
-            {Object.entries(themes).map(([name, { label }]) => (
-              <option key={name} value={name}>
-                {label}
-              </option>
-            ))}
-          </select>
           <button
             type="button"
             className="reader__size"
-            aria-label="Decrease text size"
-            disabled={!resizable || sizeIndex === 0}
-            onClick={() => writeStored(TEXT_SIZE_KEY, String(textSizes[sizeIndex - 1]))}
+            aria-label="Bookmark this page"
+            aria-pressed={isBookmarked}
+            disabled={!isReady}
+            onClick={toggleBookmark}
           >
-            A−
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill={isBookmarked ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5">
+              <path d="M4 2h8v12l-4-3-4 3z" />
+            </svg>
           </button>
           <button
+            ref={notebookButtonRef}
             type="button"
             className="reader__size"
-            aria-label="Increase text size"
-            disabled={!resizable || sizeIndex === textSizes.length - 1}
-            onClick={() => writeStored(TEXT_SIZE_KEY, String(textSizes[sizeIndex + 1]))}
+            aria-label="Notebook"
+            aria-expanded={openPanel === "notebook"}
+            aria-controls={NOTEBOOK_PANEL_ID}
+            disabled={!isReady}
+            onClick={() => togglePanel("notebook")}
           >
-            A+
+            Notes
+          </button>
+          <button
+            ref={settingsButtonRef}
+            type="button"
+            className="reader__size"
+            aria-label="Reading settings"
+            aria-expanded={openPanel === "settings"}
+            aria-controls={SETTINGS_PANEL_ID}
+            onClick={() => togglePanel("settings")}
+          >
+            Aa
           </button>
         </div>
       </header>
 
-      <div className="reader__stage" style={{ background: themes[themeName].background }}>
+      <div className="reader__stage" style={{ background: getColors(settings).background }}>
         <div ref={stageRef} className="reader__view" />
         {!isReady && (
           <div className="reader__overlay" role={status === "error" ? "alert" : "status"}>
             {status === "error" ? errorMessage : "Opening book..."}
           </div>
+        )}
+        {isReady && scrolling && edges.atStart && fraction > 0 && (
+          <button
+            type="button"
+            className="reader__chapter-jump reader__chapter-jump--previous"
+            onClick={() => void viewRef.current?.prev()}
+          >
+            ↑ Previous chapter
+          </button>
+        )}
+        {isReady && scrolling && edges.atEnd && percent < 100 && (
+          <button type="button" className="reader__chapter-jump" onClick={() => void viewRef.current?.next()}>
+            Next chapter ↓
+          </button>
+        )}
+        {menu && (menu.type === "selection" || editedMark) && (
+          <MarkMenu
+            key={menu.type === "edit" ? menu.itemId : "selection"}
+            mark={editedMark ?? null}
+            position={menu.position}
+            onMark={(look) => (editedMark ? updateMark(editedMark.id, look) : markSelection(look, false))}
+            onAddNote={() => markSelection({ style: marker.style, color: marker.color }, true)}
+            onNoteChange={(note) => editedMark && updateMark(editedMark.id, { note })}
+            onCopy={() => void copyText(menu.type === "selection" ? menu.text : (editedMark?.text ?? ""))}
+            onDelete={() => editedMark && deleteItem(editedMark)}
+            onClose={() => setMenu(null)}
+          />
+        )}
+        <p role="status" className="reader__message">
+          {message}
+        </p>
+        {openPanel === "notebook" && (
+          <NotebookPanel
+            id={NOTEBOOK_PANEL_ID}
+            book={book}
+            items={sortedNotes}
+            fixedPages={fixedPages}
+            onOpen={(item) => void openItem(item, false)}
+            onEdit={(item) => void openItem(item, true)}
+            onDelete={deleteItem}
+            onClose={() => {
+              setOpenPanel(null);
+              notebookButtonRef.current?.focus();
+            }}
+          />
+        )}
+        {openPanel === "settings" && (
+          <ReaderSettingsPanel
+            id={SETTINGS_PANEL_ID}
+            settings={settings}
+            fixedPages={fixedPages}
+            onColumnsChange={changeColumns}
+            onClose={() => {
+              setOpenPanel(null);
+              settingsButtonRef.current?.focus();
+            }}
+          />
         )}
       </div>
 

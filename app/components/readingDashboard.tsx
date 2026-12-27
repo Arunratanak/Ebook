@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { clearProgress, useProgress } from "../lib/storage";
 import { bookHref, readHref } from "../lib/types";
+import NotesDashboard from "./notesDashboard";
 
 export default function ReadingDashboard() {
   const progress = useProgress();
@@ -49,6 +50,7 @@ export default function ReadingDashboard() {
           </p>
         </div>
       )}
+      <NotesDashboard />
     </main>
   );
 }

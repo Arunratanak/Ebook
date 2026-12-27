@@ -24,13 +24,16 @@ export function readStored(key: string): string | null {
   }
 }
 
-export function writeStored(key: string, value: string) {
+/** Null removes the key. Returns false if storage is full or blocked. */
+export function writeStored(key: string, value: string | null): boolean {
   try {
-    localStorage.setItem(key, value);
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
   } catch {
-    return;
+    return false;
   }
   window.dispatchEvent(new Event(CHANGE_EVENT));
+  return true;
 }
 
 function subscribe(onChange: () => void) {
@@ -47,6 +50,24 @@ export function useStoredValue(key: string): string | null | undefined {
   return useSyncExternalStore<string | null | undefined>(
     subscribe,
     () => readStored(key),
+    () => undefined,
+  );
+}
+
+function readEntries(prefix: string): string {
+  try {
+    const keys = Object.keys(localStorage).filter((key) => key.startsWith(prefix));
+    return JSON.stringify(keys.sort().map((key) => [key, localStorage.getItem(key)]));
+  } catch {
+    return "[]";
+  }
+}
+
+/** Every stored [key, value] whose key starts with prefix, as JSON. Undefined during hydration. */
+export function useStoredEntries(prefix: string): string | undefined {
+  return useSyncExternalStore<string | undefined>(
+    subscribe,
+    () => readEntries(prefix),
     () => undefined,
   );
 }
