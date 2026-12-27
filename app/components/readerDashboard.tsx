@@ -1,122 +1,154 @@
-'use client';
+"use client";
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
-import { requestBookFile } from '@/app/lib/downloadBook';
-import { isReadableExtension } from '@/app/lib/readerFormats';
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { readProgress, readStored, saveProgress, useStoredValue, writeStored } from "../lib/storage";
+import type { Book } from "../lib/types";
 
 // foliate-js is vendored in public/foliate-js (it is not an npm package), so
 // it is loaded at runtime from the public URL. The import below is marked
 // webpackIgnore/turbopackIgnore so the bundler leaves that URL alone.
-const FOLIATE_VIEW_MODULE: string = '/foliate-js/view.js';
+const FOLIATE_VIEW_MODULE: string = "/foliate-js/view.js";
 
-const PREV_KEYS = new Set(['ArrowLeft', 'ArrowUp', 'PageUp']);
-const NEXT_KEYS = new Set(['ArrowRight', 'ArrowDown', 'PageDown']);
+const PREV_KEYS = new Set(["ArrowLeft", "ArrowUp", "PageUp"]);
+const NEXT_KEYS = new Set(["ArrowRight", "ArrowDown", "PageDown"]);
+
+const THEME_KEY = "folio:theme";
+const TEXT_SIZE_KEY = "folio:text-size";
+
+const themes = {
+  dark: { label: "Dark", text: "#eadfe8", background: "#1a0b1b", link: "#f3a3da", scheme: "dark" },
+  sepia: { label: "Sepia", text: "#43321f", background: "#f4ead5", link: "#8a4b14", scheme: "light" },
+  light: { label: "Light", text: "#241a24", background: "#fdfcfd", link: "#7c2f8f", scheme: "light" },
+} as const;
+
+type ThemeName = keyof typeof themes;
+
+/** Percentages of the book's own text size. */
+const textSizes = [80, 90, 100, 115, 130, 150, 175];
+const DEFAULT_TEXT_SIZE = 115;
+
+type TocItem = { label?: string; href?: string; subitems?: TocItem[] | null };
 
 type FoliateView = HTMLElement & {
+  book: { toc?: TocItem[] | null };
+  renderer: { setStyles?(css: string): void };
   open(file: File): Promise<void>;
-  init(options: { lastLocation?: unknown; showTextStart?: boolean }): Promise<void>;
+  init(options: { lastLocation?: string; showTextStart?: boolean }): Promise<void>;
   close(): void;
   goLeft(): Promise<void>;
   goRight(): Promise<void>;
+  goTo(target: string): Promise<unknown>;
   goToFraction(fraction: number): Promise<void>;
 };
 
 type RelocateDetail = {
+  cfi?: string;
   fraction?: number;
-  tocItem?: { label?: string } | null;
+  tocItem?: { label?: string; href?: string } | null;
 };
 
-type ReaderRequest = {
-  id: number;
-  hash: string;
-  title: string;
-  extension: string;
-};
+type ReaderStatus = "loading" | "ready" | "error";
 
-type ReaderStatus = 'loading' | 'ready' | 'error';
+function parseTheme(value: string | null | undefined): ThemeName {
+  return value && Object.hasOwn(themes, value) ? (value as ThemeName) : "dark";
+}
 
-// Shares one in-flight download per book. React Strict Mode runs effects twice
-// in development, and each download counts against the Z-Library quota.
-const pendingBookFiles = new Map<string, Promise<Blob>>();
+function parseTextSize(value: string | null | undefined): number {
+  return textSizes.includes(Number(value)) ? Number(value) : DEFAULT_TEXT_SIZE;
+}
 
-function loadBookBlob(request: ReaderRequest): Promise<Blob> {
-  const key = `${request.id}:${request.hash}`;
-  const existing = pendingBookFiles.get(key);
+function bookStyles(themeName: ThemeName, textSize: number): string {
+  const theme = themes[themeName];
+  return `
+    html {
+      color-scheme: ${theme.scheme};
+      color: ${theme.text} !important;
+      background: ${theme.background} !important;
+      font-size: ${textSize}% !important;
+    }
+    body { font-family: Georgia, serif; }
+    body, body * {
+      color: inherit !important;
+      background-color: transparent !important;
+    }
+    a:any-link { color: ${theme.link} !important; }
+    p, li, blockquote, dd { line-height: 1.6; }
+    img, svg { max-width: 100%; }
+    pre { white-space: pre-wrap !important; }
+  `;
+}
+
+function flattenToc(items: TocItem[] | null | undefined, depth = 0): { label: string; href: string }[] {
+  return (items ?? []).flatMap((item) => [
+    ...(item.href ? [{ label: `${"  ".repeat(depth)}${item.label?.trim() || "Untitled"}`, href: item.href }] : []),
+    ...flattenToc(item.subitems, depth + 1),
+  ]);
+}
+
+// Shares one in-flight download per book, because React Strict Mode runs
+// effects twice in development.
+const pendingFiles = new Map<string, Promise<Blob>>();
+
+function loadBookFile(id: string): Promise<Blob> {
+  const existing = pendingFiles.get(id);
   if (existing) return existing;
 
-  const pending = requestBookFile(request);
-  pendingBookFiles.set(key, pending);
-  const forget = (): void => {
-    pendingBookFiles.delete(key);
-  };
+  const pending = fetch(`/api/books/${id}/epub`).then(async (response) => {
+    if (!response.ok) {
+      const data = (await response.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(data?.error ?? "The book could not be downloaded");
+    }
+    return response.blob();
+  });
+  pendingFiles.set(id, pending);
+  const forget = () => pendingFiles.delete(id);
   pending.then(forget, forget);
   return pending;
 }
 
-function parseReaderRequest(params: Pick<URLSearchParams, 'get'>): ReaderRequest | null {
-  const id = Number(params.get('id'));
-  const hash = params.get('hash') ?? '';
-  const title = params.get('title') ?? '';
-  const extension = (params.get('extension') ?? '').trim().toLowerCase();
-
-  if (!Number.isInteger(id) || id <= 0) return null;
-  if (hash === '' || !isReadableExtension(extension)) return null;
-
-  return { id, hash, title: title.trim() || 'Untitled', extension };
-}
-
-function ReaderMessage({ message }: { message: string }): React.JSX.Element {
-  return (
-    <div className="reader reader--message">
-      <p>{message}</p>
-      <Link href="/search" className="search-back">
-        <span aria-hidden="true">←</span>
-        Back to search
-      </Link>
-    </div>
-  );
-}
-
-export default function ReaderDashboard(): React.JSX.Element {
-  const searchParams = useSearchParams();
-  // Parsed once per URL. null means the link is missing a field or the format
-  // is not one the reader can open.
-  const request = useMemo(() => parseReaderRequest(searchParams), [searchParams]);
-
-  if (request === null) {
-    return <ReaderMessage message="This book link is incomplete or its format cannot be read here." />;
-  }
-
-  // Keyed by book so each book starts with fresh state and a fresh viewer.
-  return <ReaderView key={`${request.id}:${request.hash}`} request={request} />;
-}
-
-function ReaderView({ request }: { request: ReaderRequest }): React.JSX.Element {
+export default function ReaderDashboard({ book }: { book: Book }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<FoliateView | null>(null);
-  const [status, setStatus] = useState<ReaderStatus>('loading');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [fraction, setFraction] = useState<number>(0);
-  const [chapter, setChapter] = useState<string>('');
+  const [status, setStatus] = useState<ReaderStatus>("loading");
+  const [errorMessage, setErrorMessage] = useState("");
+  const [fraction, setFraction] = useState(0);
+  const [chapter, setChapter] = useState<{ label?: string; href?: string } | null>(null);
+  const [toc, setToc] = useState<{ label: string; href: string }[]>([]);
+
+  const themeName = parseTheme(useStoredValue(THEME_KEY));
+  const textSize = parseTextSize(useStoredValue(TEXT_SIZE_KEY));
+  const sizeIndex = textSizes.indexOf(textSize);
+
+  // The server creates a new book object on every navigation, so depend on
+  // its values to avoid reopening the same book.
+  const { id, title, author, coverUrl, readable } = book;
 
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
 
     let cancelled = false;
+    let opened = false;
     let view: FoliateView | null = null;
 
-    const handleRelocate = (event: Event): void => {
+    const handleRelocate = (event: Event) => {
       const detail = (event as CustomEvent<RelocateDetail>).detail;
-      setFraction(detail.fraction ?? 0);
-      setChapter(detail.tocItem?.label ?? '');
+      const position = detail.fraction ?? 0;
+      setFraction(position);
+      setChapter(detail.tocItem ?? null);
+      if (opened && detail.cfi) {
+        saveProgress({
+          book: { id, title, author, coverUrl, readable },
+          location: detail.cfi,
+          fraction: position,
+        });
+      }
     };
 
-    const handleKeydown = (event: KeyboardEvent): void => {
-      // Let the progress slider keep its native arrow-key behaviour.
-      if (event.target instanceof HTMLInputElement) return;
+    const handleKeydown = (event: KeyboardEvent) => {
+      // Let the slider and menus keep their native arrow-key behaviour.
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
       if (PREV_KEYS.has(event.key)) {
         event.preventDefault();
         void viewRef.current?.goLeft();
@@ -128,89 +160,135 @@ function ReaderView({ request }: { request: ReaderRequest }): React.JSX.Element 
 
     // Key events inside a section's iframe do not reach the parent window,
     // so each newly loaded section document needs its own listener.
-    const handleLoad = (event: Event): void => {
+    const handleLoad = (event: Event) => {
       const { doc } = (event as CustomEvent<{ doc: Document }>).detail;
-      doc.addEventListener('keydown', handleKeydown);
+      doc.addEventListener("keydown", handleKeydown);
     };
 
-    const start = async (): Promise<void> => {
+    const start = async () => {
       try {
-        await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ FOLIATE_VIEW_MODULE);
-        const blob = await loadBookBlob(request);
+        const [blob] = await Promise.all([
+          loadBookFile(id),
+          import(/* webpackIgnore: true */ /* turbopackIgnore: true */ FOLIATE_VIEW_MODULE),
+        ]);
         if (cancelled) return;
 
         // foliate-js detects formats from the file name, so keep the extension.
-        const file = new File([blob], `${request.title}.${request.extension}`);
-        view = document.createElement('foliate-view') as FoliateView;
-        view.addEventListener('relocate', handleRelocate);
-        view.addEventListener('load', handleLoad);
+        const file = new File([blob], `${id}.epub`);
+        view = document.createElement("foliate-view") as FoliateView;
+        view.addEventListener("relocate", handleRelocate);
+        view.addEventListener("load", handleLoad);
         stage.append(view);
         viewRef.current = view;
 
         await view.open(file);
-        // open() only parses the book. init() renders the first section, so
-        // without it the viewer stays blank. No progress is saved yet, so start
-        // at the text (bodymatter) rather than the cover.
-        await view.init({ showTextStart: true });
         if (cancelled) return;
-        setStatus('ready');
-      } catch (err) {
-        if (cancelled) return;
-        console.error('Error opening book:', err);
-        setErrorMessage(
-          err instanceof Error && err.message === 'Download execution failed'
-            ? 'Could not download this book. Daily account limits may be reached.'
-            : 'This book could not be opened in the reader.'
+        view.renderer.setStyles?.(
+          bookStyles(parseTheme(readStored(THEME_KEY)), parseTextSize(readStored(TEXT_SIZE_KEY))),
         );
-        setStatus('error');
+        setToc(flattenToc(view.book.toc));
+
+        // open() only parses the book. init() renders the saved place, or the
+        // start of the text for a new book.
+        opened = true;
+        const lastLocation = readProgress(id)?.location;
+        await view.init(lastLocation ? { lastLocation } : { showTextStart: true });
+        if (cancelled) return;
+        setStatus("ready");
+      } catch (error) {
+        if (cancelled) return;
+        console.error("Error opening book:", error);
+        setErrorMessage(error instanceof Error ? error.message : "This book could not be opened");
+        setStatus("error");
       }
     };
 
-    window.addEventListener('keydown', handleKeydown);
+    window.addEventListener("keydown", handleKeydown);
     void start();
 
     return () => {
       cancelled = true;
-      window.removeEventListener('keydown', handleKeydown);
+      window.removeEventListener("keydown", handleKeydown);
       viewRef.current = null;
       view?.close();
       view?.remove();
     };
-  }, [request]);
+  }, [id, title, author, coverUrl, readable]);
 
-  const goPrev = (): void => {
-    void viewRef.current?.goLeft();
-  };
+  useEffect(() => {
+    if (status === "ready") viewRef.current?.renderer.setStyles?.(bookStyles(themeName, textSize));
+  }, [status, themeName, textSize]);
 
-  const goNext = (): void => {
-    void viewRef.current?.goRight();
-  };
-
-  const handleSlider = (event: React.ChangeEvent<HTMLInputElement>): void => {
-    void viewRef.current?.goToFraction(Number(event.target.value));
-  };
-
-  const isReady = status === 'ready';
+  const isReady = status === "ready";
   const percent = Math.round(fraction * 100);
+  const chapterHref = toc.some((item) => item.href === chapter?.href) ? chapter?.href : "";
 
   return (
     <div className="reader">
       <header className="reader__header">
-        <Link href="/search" className="search-back">
+        <Link href={`/book/${id}`} className="search-back" aria-label={`Close and go to details of ${title}`}>
           <span aria-hidden="true">←</span>
-          Back to search
+          Close
         </Link>
-        <h1 className="reader__title" title={request.title}>
-          {request.title}
+        <h1 className="reader__title" title={title}>
+          {title}
         </h1>
-        <span className="book-card__format">{request.extension}</span>
+
+        <div className="reader__settings">
+          {toc.length > 0 && (
+            <select
+              aria-label="Go to chapter"
+              className="search-form__select reader__chapters"
+              value={chapterHref}
+              disabled={!isReady}
+              onChange={(event) => void viewRef.current?.goTo(event.target.value)}
+            >
+              {!chapterHref && <option value="">Contents</option>}
+              {toc.map((item, index) => (
+                <option key={index} value={item.href}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          )}
+          <select
+            aria-label="Theme"
+            className="search-form__select"
+            value={themeName}
+            onChange={(event) => writeStored(THEME_KEY, event.target.value)}
+          >
+            {Object.entries(themes).map(([name, { label }]) => (
+              <option key={name} value={name}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="reader__size"
+            aria-label="Decrease text size"
+            disabled={sizeIndex === 0}
+            onClick={() => writeStored(TEXT_SIZE_KEY, String(textSizes[sizeIndex - 1]))}
+          >
+            A−
+          </button>
+          <button
+            type="button"
+            className="reader__size"
+            aria-label="Increase text size"
+            disabled={sizeIndex === textSizes.length - 1}
+            onClick={() => writeStored(TEXT_SIZE_KEY, String(textSizes[sizeIndex + 1]))}
+          >
+            A+
+          </button>
+        </div>
       </header>
 
-      <div className="reader__stage">
+      <div className="reader__stage" style={{ background: themes[themeName].background }}>
         <div ref={stageRef} className="reader__view" />
         {!isReady && (
-          <div className="reader__overlay" role={status === 'error' ? 'alert' : 'status'}>
-            {status === 'error' ? errorMessage : 'Opening book...'}
+          <div className="reader__overlay" role={status === "error" ? "alert" : "status"}>
+            {status === "error" ? errorMessage : "Opening book..."}
           </div>
         )}
       </div>
@@ -218,7 +296,7 @@ function ReaderView({ request }: { request: ReaderRequest }): React.JSX.Element 
       <footer className="reader__footer">
         <button
           type="button"
-          onClick={goPrev}
+          onClick={() => void viewRef.current?.goLeft()}
           disabled={!isReady}
           className="reader__nav"
           aria-label="Previous page"
@@ -233,19 +311,19 @@ function ReaderView({ request }: { request: ReaderRequest }): React.JSX.Element 
             max={1}
             step={0.001}
             value={fraction}
-            onChange={handleSlider}
+            onChange={(event) => void viewRef.current?.goToFraction(Number(event.target.value))}
             disabled={!isReady}
             aria-label="Reading position"
           />
           <p className="reader__status">
-            {chapter ? `${chapter} · ` : ''}
+            {chapter?.label ? `${chapter.label.trim()} · ` : ""}
             {percent}%
           </p>
         </div>
 
         <button
           type="button"
-          onClick={goNext}
+          onClick={() => void viewRef.current?.goRight()}
           disabled={!isReady}
           className="reader__nav"
           aria-label="Next page"
