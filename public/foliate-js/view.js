@@ -545,7 +545,8 @@ export class View extends HTMLElement {
         this.#searchDrawOptions = opts.drawOptions
         const { searchMatcher } = await import('./search.js')
         const { query, index } = opts
-        const matcher = searchMatcher(textWalker,
+        // Folio: PDFs have their own way to search
+        const matcher = this.book.searchMatcher ?? searchMatcher(textWalker,
             { defaultLocale: this.language, ...opts })
         const iter = index != null
             ? this.#searchSection(matcher, query, index)
@@ -561,6 +562,7 @@ export class View extends HTMLElement {
                 this.#searchResults.set(result.index, list)
                 for (const item of list) this.addAnnotation(item)
                 yield {
+                    index: result.index,
                     label: this.#tocProgress.getProgress(result.index)?.label ?? '',
                     subitems: result.subitems,
                 }

@@ -1,6 +1,7 @@
 const pdfjsPath = path => new URL(`vendor/pdfjs/${path}`, import.meta.url).toString()
 
 import './vendor/pdfjs/pdf.mjs'
+import { searchPage } from './pdf-search.js'
 const pdfjsLib = globalThis.pdfjsLib
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsPath('pdf.worker.mjs')
 
@@ -160,6 +161,26 @@ const renderVersion = async (page, doc, zoom, state, version) => {
         .render({ annotations: await page.getAnnotations() })
 }
 
+const pageLayers = `<div id="canvas"></div>
+        <div class="textLayer"></div>
+        <div class="annotationLayer"></div>`
+
+// Folio: a page with only its text, for searching. The elements are the same as
+// the ones `TextLayer` makes, so that CFIs point to the same text in both.
+const createTextDocument = items => {
+    const doc = new DOMParser().parseFromString(`<!DOCTYPE html><html><body>${pageLayers}`, 'text/html')
+    const container = doc.querySelector('.textLayer')
+    for (const { str, hasEOL } of items) {
+        if (str) {
+            const span = doc.createElement('span')
+            span.textContent = str
+            container.append(span)
+        }
+        if (hasEOL) container.append(doc.createElement('br'))
+    }
+    return doc
+}
+
 const renderPage = async (page, getImageBlob) => {
     const viewport = page.getViewport({ scale: 1 })
     if (getImageBlob) {
@@ -192,9 +213,7 @@ const renderPage = async (page, getImageBlob) => {
         ${textLayerBuilderCSS}
         ${annotationLayerBuilderCSS}
         </style>
-        <div id="canvas"></div>
-        <div class="textLayer"></div>
-        <div class="annotationLayer"></div>
+        ${pageLayers}
     `], { type: 'text/html' }))
     const onZoom = ({ doc, scale }) => render(page, doc, scale)
     return { src, onZoom }
@@ -241,6 +260,16 @@ export const makePDF = async file => {
     book.toc = outline?.map(makeTOCItem)
 
     const cache = new Map()
+    // Folio: reading the text is the slow part of a search, so it is kept
+    const texts = new Map()
+    let lastPause = 0
+    const getText = async i => {
+        if (!texts.has(i)) {
+            const { items } = await (await pdf.getPage(i + 1)).getTextContent()
+            texts.set(i, items.map(({ str, hasEOL }) => ({ str, hasEOL })))
+        }
+        return texts.get(i)
+    }
     book.sections = Array.from({ length: pdf.numPages }).map((_, i) => ({
         id: i,
         load: async () => {
@@ -250,8 +279,21 @@ export const makePDF = async file => {
             cache.set(i, url)
             return url
         },
+        createDocument: async () => {
+            const items = await getText(i)
+            // let the browser draw and react during a long search
+            if (performance.now() - lastPause > 30) {
+                await new Promise(resolve => setTimeout(resolve))
+                lastPause = performance.now()
+            }
+            if (items.some(({ str }) => str.trim())) book.hasText = true
+            return createTextDocument(items)
+        },
         size: 1000,
     }))
+    // Folio: false until a search finds a page with text, as scans have none
+    book.hasText = false
+    book.searchMatcher = searchPage
     book.isExternal = uri => /^\w+:/i.test(uri)
     book.resolveHref = async href => {
         const parsed = JSON.parse(href)

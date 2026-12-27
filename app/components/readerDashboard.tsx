@@ -69,7 +69,16 @@ const MAX_LOOKUP_LENGTH = 40;
 
 type TocItem = { label?: string; href?: string; subitems?: TocItem[] | null };
 
-type ParsedBook = { toc?: TocItem[] | null; rendition?: { layout?: string; spread?: string } };
+type ParsedBook = {
+  toc?: TocItem[] | null;
+  rendition?: { layout?: string; spread?: string };
+  /** Comics have no createDocument, because there is no text to search. */
+  sections: { createDocument?: unknown }[];
+  /** Only for PDFs, which are searched in their own way. */
+  searchMatcher?: unknown;
+  /** Only for PDFs: true once a search has come across any text. */
+  hasText?: boolean;
+};
 
 type FoliateModule = { makeBook(file: File): Promise<ParsedBook> };
 
@@ -93,7 +102,7 @@ type FoliateRenderer = HTMLElement & {
 /** foliate-js identifies annotations by their CFI, as "value". */
 type DrawnMark = { value: string; mark: Highlight };
 
-type SearchStep = "done" | { progress: number } | SearchGroup;
+type SearchStep = "done" | { progress: number } | (SearchGroup & { index: number });
 
 type FoliateView = HTMLElement & {
   language?: { locale?: Intl.Locale };
@@ -248,6 +257,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
   const [fraction, setFraction] = useState(0);
   const [chapter, setChapter] = useState<{ label?: string; href?: string } | null>(null);
   const [fixedPages, setFixedPages] = useState(false);
+  const [canSearch, setCanSearch] = useState(true);
   const [toc, setToc] = useState<{ label: string; href: string }[]>([]);
   const [openPanel, setOpenPanel] = useState<PanelName | null>(null);
   const [lookup, setLookup] = useState({ word: "", language: "en" });
@@ -475,6 +485,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
         appliedLayoutRef.current = getLayoutKey(initialSettings, readStored(TOOLBAR_KEY) === TOOLBAR_HIDDEN);
         placeRef.current = { changing: false };
         setFixedPages(!view.renderer.setStyles);
+        setCanSearch(view.book.sections.some((section) => section.createDocument));
         // A file could come from anywhere, so scripts inside it must not run.
         // PDFs are exempt: foliate-js draws their pages itself, on a canvas,
         // and browsers hide canvases where scripts are off.
@@ -688,7 +699,9 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
     if (!view) return;
     let total = 0;
     // Most books use curly apostrophes, but keyboards type straight ones.
-    for (const text of new Set([query.replace(/'/g, "’"), query])) {
+    // The search in PDFs treats both the same.
+    const texts = view.book.searchMatcher ? [query] : new Set([query.replace(/'/g, "’"), query]);
+    for (const text of texts) {
       if (total > 0) return;
       for await (const step of view.search({ query: text, draw: drawSearchResult })) {
         if (!isCurrent()) return;
@@ -698,7 +711,9 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
           continue;
         }
         total += step.subitems.length;
-        setSearch((current) => current && { ...current, total, groups: [...current.groups, step] });
+        const label = view.renderer.setStyles ? step.label : `Page ${step.index + 1}`;
+        const group = { label, subitems: step.subitems };
+        setSearch((current) => current && { ...current, total, groups: [...current.groups, group] });
         if (total >= MAX_SEARCH_RESULTS) {
           setSearch((current) => current && { ...current, isCut: true });
           return;
@@ -710,7 +725,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
   const startSearch = (query: string) => {
     const count = ++searchCountRef.current;
     const isCurrent = () => searchCountRef.current === count;
-    setSearch({ query, status: "searching", progress: 0, total: 0, groups: [], isCut: false });
+    setSearch({ query, status: "searching", progress: 0, total: 0, groups: [], isCut: false, hasNoText: false });
     // Waits for the old search, because both draw on the same pages.
     runningSearchRef.current = runningSearchRef.current.then(async () => {
       if (!isCurrent()) return;
@@ -721,7 +736,8 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
         console.error("Search failed:", error);
         nextStatus = "error";
       }
-      if (isCurrent()) setSearch((current) => current && { ...current, status: nextStatus });
+      const hasNoText = viewRef.current?.book.hasText === false;
+      if (isCurrent()) setSearch((current) => current && { ...current, status: nextStatus, hasNoText });
     });
   };
 
@@ -819,7 +835,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
               <path d="M4 2h8v12l-4-3-4 3z" />
             </svg>
           </button>
-          {!fixedPages && (
+          {canSearch && (
             <button
               ref={searchButtonRef}
               type="button"

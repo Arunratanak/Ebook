@@ -14,10 +14,13 @@ export type BookSearch = {
   groups: SearchGroup[];
   /** True if there were too many results to show. */
   isCut: boolean;
+  /** True if the file only has pictures of its pages. */
+  hasNoText: boolean;
 };
 
-function describe({ query, status, progress, total, isCut }: BookSearch): string {
+function describe({ query, status, progress, total, isCut, hasNoText }: BookSearch): string {
   if (status === "error") return "The search did not work. Please try again.";
+  if (hasNoText) return "This file has no text to search. Its pages are probably scanned pictures.";
   const count = `${total}${isCut ? "+" : ""} ${total === 1 ? "result" : "results"} for “${query}”`;
   return status === "searching" ? `${count} · searching, ${Math.round(progress * 100)}%` : count;
 }
