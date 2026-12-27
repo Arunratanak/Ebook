@@ -22,7 +22,7 @@ import {
   useReaderSettings,
   type ReaderSettings,
 } from "../lib/readerSettings";
-import { readProgress, saveProgress } from "../lib/storage";
+import { readProgress, readStored, saveProgress, useStoredValue, writeStored } from "../lib/storage";
 import { bookHref, isLocalId, type Book } from "../lib/types";
 import BookSearchPanel, { type BookSearch, type SearchGroup } from "./bookSearchPanel";
 import DictionaryPanel from "./dictionaryPanel";
@@ -42,6 +42,8 @@ const NEXT_KEYS = new Set(["ArrowRight", "ArrowDown", "PageDown"]);
 const SETTINGS_PANEL_ID = "reader-settings";
 const NOTEBOOK_PANEL_ID = "reader-notebook";
 const SEARCH_PANEL_ID = "reader-search";
+const TOOLBAR_KEY = "folio:reader-toolbar";
+const TOOLBAR_HIDDEN = "hidden";
 
 /** How far one press of an up or down arrow scrolls, in pixels. */
 const ARROW_SCROLL = 120;
@@ -136,6 +138,11 @@ async function isPdf(file: File): Promise<boolean> {
   return (await file.slice(0, 5).text()) === "%PDF-";
 }
 
+/** Changes whenever the pages have to be laid out again. */
+function getLayoutKey(settings: ReaderSettings, toolbarHidden: boolean): string {
+  return JSON.stringify([settings, toolbarHidden]);
+}
+
 /** Applies the settings to a book that is open. */
 function applySettings({ renderer }: FoliateView, settings: ReaderSettings) {
   if (!renderer.setStyles) return;
@@ -156,21 +163,26 @@ function getMenuPosition(stage: HTMLElement, range: Range, menuHeight: number): 
   if (!frame || area.width < SMALL_SCREEN || window.matchMedia("(pointer: coarse)").matches) return null;
 
   const offset = frame.getBoundingClientRect();
-  const x = offset.left - area.left;
-  const y = offset.top - area.top;
-  const visible = getLineBoxes(range).filter((line) => line.right + x > 0 && line.left + x < area.width);
+  // Fixed pages can be scaled to fit the screen.
+  const scale = offset.width / ((frame as HTMLElement).offsetWidth || offset.width);
+  const visible = getLineBoxes(range)
+    .map(({ left, top, right, bottom }) => ({
+      left: left * scale + offset.left - area.left,
+      top: top * scale + offset.top - area.top,
+      right: right * scale + offset.left - area.left,
+      bottom: bottom * scale + offset.top - area.top,
+    }))
+    .filter((line) => line.right > 0 && line.left < area.width);
   const first = visible[0];
   const last = visible.at(-1);
   if (!first || !last) return null;
 
   const place = (line: typeof first) => {
-    const center = (line.left + line.right) / 2 + x;
+    const center = (line.left + line.right) / 2;
     return Math.max(12, Math.min(area.width - MENU_WIDTH - 12, center - MENU_WIDTH / 2));
   };
-  const top = first.top + y;
-  if (top > menuHeight) return { left: place(first), bottom: area.height - top + 10 };
-  const bottom = last.bottom + y;
-  if (bottom + menuHeight < area.height) return { left: place(last), top: bottom + 10 };
+  if (first.top > menuHeight) return { left: place(first), bottom: area.height - first.top + 10 };
+  if (last.bottom + menuHeight < area.height) return { left: place(last), top: last.bottom + 10 };
   return null;
 }
 
@@ -250,9 +262,11 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
   // foliate-js can slip back a page when the layout changes. This remembers
   // the real place, and where the page ended up after it was last restored.
   const placeRef = useRef<{ cfi?: string; restoredAt?: string; changing: boolean }>({ changing: false });
-  const appliedSettingsRef = useRef("");
+  const appliedLayoutRef = useRef("");
 
   const settings = useReaderSettings();
+  const toolbarHidden = useStoredValue(TOOLBAR_KEY) === TOOLBAR_HIDDEN;
+  const hideButtonRef = useRef<HTMLButtonElement>(null);
   const scrolling = settings.scrolled && !fixedPages;
 
   // The server creates a new book object on every navigation, so depend on
@@ -347,13 +361,16 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
         const selection = doc.getSelection();
         if (cancelled || pointerDown || !view || !selection?.rangeCount || selection.isCollapsed) return;
         const range = selection.getRangeAt(0);
-        const text = selection.toString().trim();
+        const isFixed = !view.renderer.setStyles;
+        // Every line of a PDF ends with a line break.
+        const text = isFixed ? selection.toString().replace(/\s+/g, " ").trim() : selection.toString().trim();
         if (!text) return;
         setMenu({
           type: "selection",
           cfi: view.getCFI(index, range),
           text,
-          chapter: view.getProgressOf(index, range).tocItem?.label?.trim() ?? "",
+          // Several chapters can share a page, and foliate-js only knows the page.
+          chapter: isFixed ? `Page ${index + 1}` : (view.getProgressOf(index, range).tocItem?.label?.trim() ?? ""),
           position: getMenuPosition(stage, range, SELECTION_MENU_HEIGHT),
         });
       };
@@ -402,8 +419,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
       doc.addEventListener("keydown", handleKeydown);
       doc.addEventListener("wheel", handleWheel, { passive: true });
       doc.addEventListener("pointerdown", closePopups);
-      // foliate-js cannot draw on fixed pages.
-      if (view?.renderer.setStyles) watchSelection(doc, index);
+      watchSelection(doc, index);
     };
 
     const start = async () => {
@@ -436,7 +452,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
         await view.open(parsed);
         if (cancelled) return;
         applySettings(view, initialSettings);
-        appliedSettingsRef.current = JSON.stringify(initialSettings);
+        appliedLayoutRef.current = getLayoutKey(initialSettings, readStored(TOOLBAR_KEY) === TOOLBAR_HIDDEN);
         placeRef.current = { changing: false };
         setFixedPages(!view.renderer.setStyles);
         // A file could come from anywhere, so scripts inside it must not run.
@@ -476,9 +492,9 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
 
   useEffect(() => {
     const view = viewRef.current;
-    const key = JSON.stringify(settings);
-    if (status !== "ready" || !view?.renderer.setStyles || appliedSettingsRef.current === key) return;
-    appliedSettingsRef.current = key;
+    const key = getLayoutKey(settings, toolbarHidden);
+    if (status !== "ready" || !view?.renderer.setStyles || appliedLayoutRef.current === key) return;
+    appliedLayoutRef.current = key;
 
     const place = placeRef.current;
     if (!place.changing) {
@@ -492,13 +508,13 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
     const timer = setTimeout(async () => {
       // A new font changes where the pages break.
       await view.renderer.getContents()[0]?.doc.fonts.ready;
-      if (viewRef.current !== view || appliedSettingsRef.current !== key) return;
+      if (viewRef.current !== view || appliedLayoutRef.current !== key) return;
       place.changing = false;
       if (place.cfi) await view.renderer.goTo(view.resolveNavigation(place.cfi));
       place.restoredAt = view.lastLocation?.cfi;
     }, SETTLE_DELAY);
     return () => clearTimeout(timer);
-  }, [status, settings]);
+  }, [status, settings, toolbarHidden]);
 
   const changeColumns = (columns: 1 | 2) => {
     updateReaderSettings({ columns });
@@ -539,7 +555,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
     const view = viewRef.current;
     const previous = drawnRef.current;
     drawnRef.current = notes;
-    if (!view?.renderer?.setStyles) return;
+    if (!view?.renderer) return;
     const report = (error: unknown) => console.error("Could not draw a highlight:", error);
     for (const item of previous) {
       const isGone = !notes.some(({ cfi, type }) => type === "highlight" && cfi === item.cfi);
@@ -598,6 +614,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
       save(items.filter((item) => !removed.has(item.id)));
       return;
     }
+    const pageIndex = (viewRef.current?.resolveNavigation(pageCfi) as { index?: number } | undefined)?.index ?? 0;
     const pageText = viewRef.current?.lastLocation?.range?.toString().replace(/\s+/g, " ").trim() ?? "";
     const now = Date.now();
     save([
@@ -607,7 +624,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
         id: createItemId(),
         cfi: cfiTools.collapse(pageCfi),
         text: pageText.slice(0, BOOKMARK_TEXT_LENGTH) || `${Math.round(fraction * 100)}% of the book`,
-        chapter: chapter?.label?.trim() ?? "",
+        chapter: fixedPages ? `Page ${pageIndex + 1}` : (chapter?.label?.trim() ?? ""),
         createdAt: now,
         updatedAt: now,
       },
@@ -692,6 +709,13 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
     await viewRef.current?.goTo(cfi);
   };
 
+  const setToolbarHidden = (hidden: boolean) => {
+    writeStored(TOOLBAR_KEY, hidden ? TOOLBAR_HIDDEN : null);
+    setOpenPanel(null);
+    // The button that was used is gone, so keyboards continue from its opposite.
+    if (!hidden) requestAnimationFrame(() => hideButtonRef.current?.focus());
+  };
+
   const togglePanel = (panel: PanelName) => {
     setOpenPanel(openPanel === panel ? null : panel);
     setMenu(null);
@@ -715,8 +739,8 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
   const chapterHref = toc.some((item) => item.href === chapter?.href) ? chapter?.href : "";
 
   return (
-    <div className="reader">
-      <header className="reader__header">
+    <div className={`reader ${toolbarHidden ? "reader--compact" : ""}`}>
+      <header className="reader__header" hidden={toolbarHidden}>
         <Link href={isLocalId(id) ? "/saved" : bookHref(book)} className="search-back" aria-label={`Close ${title}`}>
           <span aria-hidden="true">←</span>
           Close
@@ -724,6 +748,18 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
         <h1 className="reader__title" title={title}>
           {title}
         </h1>
+        <button
+          ref={hideButtonRef}
+          type="button"
+          className="reader__size reader__hide"
+          aria-label="Hide toolbar"
+          title="Hide toolbar"
+          onClick={() => setToolbarHidden(true)}
+        >
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <path d="m3 10 5-5 5 5" />
+          </svg>
+        </button>
 
         <div className="reader__settings">
           {toc.length > 0 && (
@@ -799,6 +835,20 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
 
       <div className="reader__stage" style={{ background: getColors(settings).background }}>
         <div ref={stageRef} className="reader__view" />
+        {toolbarHidden && (
+          <button
+            type="button"
+            autoFocus
+            className="reader__size reader__show"
+            aria-label="Show toolbar"
+            title="Show toolbar"
+            onClick={() => setToolbarHidden(false)}
+          >
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <path d="m3 6 5 5 5-5" />
+            </svg>
+          </button>
+        )}
         {!isReady && (
           <div className="reader__overlay" role={status === "error" ? "alert" : "status"}>
             {status === "error" ? errorMessage : "Opening book..."}

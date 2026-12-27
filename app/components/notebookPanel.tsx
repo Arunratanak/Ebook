@@ -64,7 +64,7 @@ export default function NotebookPanel({
       {items.length === 0 && (
         <p className="reader-panel__empty">
           {fixedPages
-            ? "Nothing here yet. Use the bookmark button to save a page. Text in files with fixed pages, such as PDFs, can’t be highlighted yet."
+            ? "Nothing here yet. Select some text to highlight it or add a note, or use the bookmark button to save a page. Scanned pages and comics are pictures, so they have no text to select."
             : "Nothing here yet. Select some text to highlight it or add a note, or use the bookmark button to save a page."}
         </p>
       )}

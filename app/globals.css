@@ -592,16 +592,88 @@ button {
     display: none;
   }
 
+  .hero {
+    min-height: 0;
+  }
+
+  /* The cover sits beside the title, with the rest below both. */
   .hero__grid {
-    grid-template-columns: 1fr;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr) 112px;
+    grid-template-rows: auto auto auto 1fr;
+    align-items: start;
+    gap: 0 16px;
+  }
+
+  .hero__article {
+    display: contents;
+  }
+
+  .hero__article > * {
+    animation: fadeIn 0.7s ease-out;
+  }
+
+  .hero__eyebrow {
+    margin-bottom: 10px;
+    font-size: 0.7rem;
+  }
+
+  .hero__title {
+    font-size: clamp(1.6rem, 8.2vw, 2.4rem);
+    line-height: 1;
+  }
+
+  .hero__author {
+    margin: 10px 0 0;
+    font-size: 0.95rem;
+  }
+
+  .hero__meta {
+    gap: 10px;
+    margin-top: 10px;
+  }
+
+  .hero__genre {
+    padding: 4px 10px;
   }
 
   .hero__cover-stage {
-    min-height: 420px;
+    grid-area: 1 / 2 / 5 / 3;
+    min-height: 0;
   }
 
-  .hero__cta {
-    flex-wrap: wrap;
+  .hero__cover {
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
+  }
+
+  /* Always three lines high, so the page below does not jump between slides. */
+  .hero__description {
+    display: -webkit-box;
+    grid-column: 1 / -1;
+    height: 4.8em;
+    margin-top: 16px;
+    overflow: hidden;
+    font-size: 0.95rem;
+    line-height: 1.6;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+
+  .hero__grid .hero__cta {
+    grid-column: 1 / -1;
+    gap: 10px;
+    margin-top: 16px;
+  }
+
+  .hero__grid .hero__cta > * {
+    flex: 1;
+    padding: 12px;
+    white-space: nowrap;
+  }
+
+  .hero__indicators {
+    margin-top: 14px;
+    padding-bottom: 0;
   }
 
   .book-grid {
@@ -1516,6 +1588,39 @@ select option {
   border-color: var(--accent);
 }
 
+/* After the other buttons, but beside the title on phones. */
+.reader__hide {
+  order: 1;
+}
+
+.reader__show {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  z-index: 1;
+  height: 34px;
+  background: var(--panel);
+  opacity: 0.75;
+}
+
+.reader__show:hover,
+.reader__show:focus-visible {
+  opacity: 1;
+}
+
+.reader--compact .reader__footer {
+  padding: 4px 12px;
+}
+
+.reader--compact .reader__nav {
+  width: 32px;
+  height: 32px;
+}
+
+.reader--compact .reader__status {
+  display: none;
+}
+
 .reader__chapter-jump {
   position: absolute;
   bottom: 12px;
@@ -1561,6 +1666,65 @@ select option {
 .reader-panel__header h2 {
   margin: 0;
   font-size: 1rem;
+}
+
+.reader-panel__section + .reader-panel__section {
+  margin-top: -16px;
+}
+
+.reader-panel__section {
+  border-top: 1px solid var(--border);
+}
+
+.reader-panel__section summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  cursor: pointer;
+  font-weight: 700;
+  list-style: none;
+}
+
+.reader-panel__section summary::-webkit-details-marker {
+  display: none;
+}
+
+.reader-panel__section summary::after {
+  width: 7px;
+  height: 7px;
+  margin: 0 4px 4px 0;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  content: "";
+  transform: rotate(45deg);
+}
+
+.reader-panel__section[open] summary::after {
+  margin-bottom: -4px;
+  transform: rotate(225deg);
+}
+
+.reader-panel__summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-weight: 400;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-panel__section[open] .reader-panel__summary {
+  visibility: hidden;
+}
+
+.reader-panel__content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 0 16px;
 }
 
 .reader-panel__group {
@@ -1748,6 +1912,10 @@ select option {
 
   .reader__settings {
     width: 100%;
+  }
+
+  .reader__hide {
+    order: 0;
   }
 
   .reader__chapters {

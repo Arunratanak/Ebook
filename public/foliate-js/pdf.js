@@ -12,7 +12,67 @@ const textLayerBuilderCSS = await fetchText(pdfjsPath('text_layer_builder.css'))
 // https://raw.githubusercontent.com/mozilla/pdf.js/refs/tags/v5.5.207/web/annotation_layer_builder.css
 const annotationLayerBuilderCSS = await fetchText(pdfjsPath('annotation_layer_builder.css'))
 
+// Folio: keeps dragging over the gaps between lines from selecting the rest of
+// the page. Firefox does not need it. Adapted from pdf.js, see
+// https://github.com/mozilla/pdf.js/pull/17923
+const fixSelection = (doc, container, endOfContent) => {
+    let pointerDown = false
+    let timer
+    let prevRange
+    const reset = () => {
+        // the end marker must be last, as CFIs count the elements before the text
+        container.append(endOfContent)
+        endOfContent.removeAttribute('style')
+        container.classList.remove('selecting')
+        prevRange = null
+    }
+    const release = () => {
+        pointerDown = false
+        reset()
+    }
+    container.addEventListener('pointerdown', () => {
+        pointerDown = true
+        container.classList.add('selecting')
+    })
+    doc.addEventListener('pointerup', release)
+    doc.addEventListener('pointercancel', release)
+    if (CSS.supports('-moz-user-select', 'none')) return
+
+    doc.addEventListener('selectionchange', () => {
+        const selection = doc.getSelection()
+        if (!selection.rangeCount || selection.isCollapsed) return
+        const range = selection.getRangeAt(0)
+        if (!range.intersectsNode(container)) return
+        const modifyStart = prevRange
+            && (range.compareBoundaryPoints(Range.END_TO_END, prevRange) === 0
+                || range.compareBoundaryPoints(Range.START_TO_END, prevRange) === 0)
+        let anchor = modifyStart ? range.startContainer : range.endContainer
+        if (anchor.nodeType === Node.TEXT_NODE) anchor = anchor.parentNode
+        if (anchor !== container && container.contains(anchor) && anchor !== endOfContent) {
+            container.classList.add('selecting')
+            Object.assign(endOfContent.style, {
+                width: container.style.width,
+                height: container.style.height,
+                userSelect: 'text',
+            })
+            anchor.parentElement.insertBefore(endOfContent, modifyStart ? anchor : anchor.nextSibling)
+        }
+        prevRange = range.cloneRange()
+        // touch screens change the selection without a pointer being down
+        clearTimeout(timer)
+        timer = setTimeout(() => pointerDown || reset(), 100)
+    })
+}
+
+// Folio: the state of each page's document, so that zooming updates its text
+// instead of adding it again, and a slow, outdated render is dropped
+const pageStates = new WeakMap()
+
 const render = async (page, doc, zoom) => {
+    const state = pageStates.get(doc) ?? { version: 0 }
+    pageStates.set(doc, state)
+    const version = ++state.version
+
     const scale = zoom * devicePixelRatio
     doc.documentElement.style.transform = `scale(${1 / devicePixelRatio})`
     doc.documentElement.style.transformOrigin = 'top left'
@@ -26,14 +86,22 @@ const render = async (page, doc, zoom) => {
     canvas.width = viewport.width
     const canvasContext = canvas.getContext('2d')
     await page.render({ canvasContext, viewport }).promise
-    doc.querySelector('#canvas').replaceChildren(doc.adoptNode(canvas))
+    if (version === state.version)
+        doc.querySelector('#canvas').replaceChildren(doc.adoptNode(canvas))
 
     const container = doc.querySelector('.textLayer')
-    const textLayer = new pdfjsLib.TextLayer({
-        textContentSource: await page.streamTextContent(),
-        container, viewport,
-    })
-    await textLayer.render()
+    const isFirst = !state.text
+    state.text ??= (async () => {
+        const textLayer = new pdfjsLib.TextLayer({
+            textContentSource: await page.streamTextContent(),
+            container, viewport,
+        })
+        await textLayer.render()
+        return textLayer
+    })()
+    const textLayer = await state.text
+    if (version !== state.version && !isFirst) return
+    if (!isFirst) textLayer.update({ viewport })
 
     // hide "offscreen" canvases appended to docuemnt when rendering text layer
     // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/pdf_viewer.css#L51-L58
@@ -49,14 +117,16 @@ const render = async (page, doc, zoom) => {
 
     // fix text selection
     // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/text_layer_builder.js#L105-L107
-    const endOfContent = document.createElement('div')
-    endOfContent.className = 'endOfContent'
-    container.append(endOfContent)
-    // TODO: this only works in Firefox; see https://github.com/mozilla/pdf.js/pull/17923
-    container.onpointerdown = () => container.classList.add('selecting')
-    container.onpointerup = () => container.classList.remove('selecting')
+    if (isFirst) {
+        const endOfContent = doc.createElement('div')
+        endOfContent.className = 'endOfContent'
+        container.append(endOfContent)
+        fixSelection(doc, container, endOfContent)
+    }
+    if (version !== state.version) return
 
     const div = doc.querySelector('.annotationLayer')
+    div.replaceChildren()
     const linkService = {
         goToDestination: () => {},
         getDestinationHash: dest => JSON.stringify(dest),

@@ -89,14 +89,14 @@ export class FixedLayout extends HTMLElement {
         iframe.setAttribute('scrolling', 'no')
         iframe.setAttribute('part', 'filter')
         this.#root.append(element)
-        if (!src) return { blank: true, element, iframe }
+        if (!src) return { blank: true, element, iframe, index }
         return new Promise(resolve => {
             iframe.addEventListener('load', () => {
                 const doc = iframe.contentDocument
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 const { width, height } = getViewport(doc, this.defaultViewport)
                 resolve({
-                    element, iframe,
+                    element, iframe, index,
                     width: parseFloat(width),
                     height: parseFloat(height),
                     onZoom,
@@ -137,7 +137,7 @@ export class FixedLayout extends HTMLElement {
         const transform = frame => {
             let { element, iframe, width, height, blank, onZoom } = frame
             if (!iframe) return
-            if (onZoom) onZoom({ doc: frame.iframe.contentDocument, scale })
+            const rendered = onZoom?.({ doc: frame.iframe.contentDocument, scale })
             const iframeScale = onZoom ? scale : 1
             Object.assign(iframe.style, {
                 width: `${width * iframeScale}px`,
@@ -157,6 +157,10 @@ export class FixedLayout extends HTMLElement {
             if (portrait && frame !== target) {
                 element.style.display = 'none'
             }
+            // Folio: the text of a PDF page is only there once it has rendered
+            if (!blank) Promise.resolve(rendered)
+                .then(() => this.#drawOverlay(frame))
+                .catch(e => console.error(e))
         }
         if (this.#center) {
             transform(this.#center)
@@ -164,6 +168,26 @@ export class FixedLayout extends HTMLElement {
             transform(left)
             transform(right)
         }
+    }
+    // Folio: adds the layer for highlights, or updates it after the size changed
+    #drawOverlay(frame) {
+        const { element, iframe, index } = frame
+        if (!iframe.isConnected) return
+        if (!frame.overlayer) this.dispatchEvent(new CustomEvent('create-overlayer', {
+            detail: {
+                doc: iframe.contentDocument, index,
+                attach: overlayer => {
+                    frame.overlayer = overlayer
+                    element.style.position = 'relative'
+                    element.append(overlayer.element)
+                },
+            },
+        }))
+        if (!frame.overlayer) return
+        // lies exactly over the iframe, with the same coordinates
+        const { width, height, transform, transformOrigin } = iframe.style
+        Object.assign(frame.overlayer.element.style, { width, height, transform, transformOrigin })
+        frame.overlayer.redraw()
     }
     async #showSpread({ left, right, center, side }) {
         this.#root.replaceChildren()
@@ -267,7 +291,11 @@ export class FixedLayout extends HTMLElement {
     async goToSpread(index, side, reason) {
         if (index < 0 || index > this.#spreads.length - 1) return
         if (index === this.#index) {
+            // Folio: remember and report the side, as it may be another page
+            const isNewPage = this.#portrait && side && side !== this.#side && !this.#center
+            if (isNewPage) this.#side = side
             this.#render(side)
+            if (isNewPage) this.#reportLocation(reason)
             return
         }
         this.#index = index
@@ -308,10 +336,10 @@ export class FixedLayout extends HTMLElement {
         if (!s) return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
     }
     getContents() {
-        return Array.from(this.#root.querySelectorAll('iframe'), frame => ({
-            doc: frame.contentDocument,
-            // TODO: index, overlayer
-        }))
+        return [this.#left, this.#right, this.#center]
+            .filter(frame => frame && !frame.blank)
+            .map(({ iframe, index, overlayer }) =>
+                ({ doc: iframe.contentDocument, index, overlayer }))
     }
     destroy() {
         this.#observer.unobserve(this)

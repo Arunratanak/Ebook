@@ -17,10 +17,39 @@ import {
   type ReaderSettings,
   type ThemeName,
 } from "../lib/readerSettings";
+import { useStoredValue, writeStored } from "../lib/storage";
 
 const MIN_CONTRAST = 4.5;
+/** The names of the open sections, separated by commas. */
+const SECTIONS_KEY = "folio:reader-sections";
 
 const colorLabels: Record<keyof Colors, string> = { text: "Text", background: "Background", link: "Links" };
+
+type SectionProps = {
+  title: string;
+  /** The current choice, shown while the section is closed. */
+  summary: string;
+  isOpen: boolean;
+  onToggle: (isOpen: boolean) => void;
+  children: ReactNode;
+};
+
+function Section({ title, summary, isOpen, onToggle, children }: SectionProps) {
+  return (
+    <details
+      className="reader-panel__section"
+      open={isOpen}
+      // The browser also reports a section that starts open.
+      onToggle={(event) => event.currentTarget.open !== isOpen && onToggle(event.currentTarget.open)}
+    >
+      <summary>
+        <span>{title}</span>
+        <span className="reader-panel__summary">{summary}</span>
+      </summary>
+      <div className="reader-panel__content">{children}</div>
+    </details>
+  );
+}
 
 type ChoiceProps<T extends string> = {
   legend: string;
@@ -86,7 +115,7 @@ function ThemePicker({ settings }: { settings: ReaderSettings }) {
 
   return (
     <fieldset className="reader-panel__group">
-      <legend>Theme</legend>
+      <legend className="visually-hidden">Theme</legend>
       <div className="swatches">
         {choices.map(([name, label, colors]) => (
           <label key={name} className="swatches__option">
@@ -146,78 +175,31 @@ export default function ReaderSettingsPanel({
   onColumnsChange,
   onClose,
 }: ReaderSettingsPanelProps) {
-  let textSettings: ReactNode = null;
-  if (!fixedPages) {
-    textSettings = (
-      <>
-        <label className="reader-panel__field">
-          <span>Font</span>
-          <select
-            className="search-form__select"
-            value={settings.font}
-            onChange={(event) => updateReaderSettings({ font: event.target.value as FontName })}
-          >
-            {entries<FontName>(fonts).map(([name, label]) => (
-              <option key={name} value={name}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Slider
-          label="Text size"
-          value={settings.textSize}
-          display={`${settings.textSize}%`}
-          range={ranges.textSize}
-          onChange={(textSize) => updateReaderSettings({ textSize })}
-        />
-        <Slider
-          label="Line spacing"
-          value={settings.lineHeight}
-          display={settings.lineHeight.toFixed(1)}
-          range={ranges.lineHeight}
-          onChange={(lineHeight) => updateReaderSettings({ lineHeight })}
-        />
-        <Slider
-          label="Letter spacing"
-          value={settings.letterSpacing}
-          display={settings.letterSpacing === 0 ? "Normal" : `+${Math.round(settings.letterSpacing * 100)}%`}
-          range={ranges.letterSpacing}
-          onChange={(letterSpacing) => updateReaderSettings({ letterSpacing })}
-        />
-        <label className="reader-panel__field">
-          <span>Paragraphs</span>
-          <select
-            className="search-form__select"
-            value={settings.paragraphs}
-            onChange={(event) =>
-              updateReaderSettings({ paragraphs: event.target.value as ReaderSettings["paragraphs"] })
-            }
-          >
-            {entries<ReaderSettings["paragraphs"]>(paragraphOptions).map(([name, label]) => (
-              <option key={name} value={name}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Choice
-          legend="Margins"
-          name="reader-margins"
-          value={settings.margins}
-          options={entries<ReaderSettings["margins"]>(marginOptions)}
-          onChange={(margins) => updateReaderSettings({ margins })}
-        />
-        <Choice
-          legend="Alignment"
-          name="reader-align"
-          value={settings.align}
-          options={entries<ReaderSettings["align"]>(alignOptions)}
-          onChange={(align) => updateReaderSettings({ align })}
-        />
-      </>
-    );
-  }
+  const stored = useStoredValue(SECTIONS_KEY);
+  const openSections = (stored ?? "theme").split(",");
+  const section = (name: string) => ({
+    isOpen: openSections.includes(name),
+    onToggle: (isOpen: boolean) => {
+      const others = openSections.filter((other) => other && other !== name);
+      writeStored(SECTIONS_KEY, (isOpen ? [...others, name] : others).join(","));
+    },
+  });
+
+  const pageChoice = (
+    <>
+      <Choice
+        legend="Pages"
+        name="reader-columns"
+        value={settings.columns === 1 ? "one" : "two"}
+        options={[
+          ["one", "One"],
+          ["two", "Two"],
+        ]}
+        onChange={(value) => onColumnsChange(value === "one" ? 1 : 2)}
+      />
+      <p className="reader-panel__hint">Two pages need a wide screen.</p>
+    </>
+  );
 
   return (
     <section id={id} className="reader-panel" aria-label="Reading settings">
@@ -228,49 +210,120 @@ export default function ReaderSettingsPanel({
         </button>
       </header>
 
-      {fixedPages && (
-        <p className="book-details__note">
-          This file has fixed pages, so fonts, colors and spacing can’t be changed.
-        </p>
-      )}
-      {!fixedPages && <ThemePicker settings={settings} />}
-      {!fixedPages && (
-        <Choice
-          legend="Movement"
-          name="reader-flow"
-          value={settings.scrolled ? "scroll" : "pages"}
-          options={[
-            ["pages", "Turn pages"],
-            ["scroll", "Scroll"],
-          ]}
-          onChange={(value) => updateReaderSettings({ scrolled: value === "scroll" })}
-        />
-      )}
-      {(fixedPages || !settings.scrolled) && (
+      {fixedPages ? (
         <>
-          <Choice
-            legend="Pages"
-            name="reader-columns"
-            value={settings.columns === 1 ? "one" : "two"}
-            options={[
-              ["one", "One"],
-              ["two", "Two"],
-            ]}
-            onChange={(value) => onColumnsChange(value === "one" ? 1 : 2)}
-          />
-          <p className="reader-panel__hint">Two pages need a wide screen.</p>
+          <p className="book-details__note">
+            This file has fixed pages, so fonts, colors and spacing can’t be changed.
+          </p>
+          {pageChoice}
         </>
-      )}
-      {textSettings}
-
-      {!fixedPages && (
-        <button
-          type="button"
-          className="secondary-button reader-panel__reset"
-          onClick={() => updateReaderSettings(defaultSettings)}
-        >
-          Reset to defaults
-        </button>
+      ) : (
+        <>
+          <Section
+            title="Theme"
+            summary={settings.theme === "custom" ? "Custom" : themes[settings.theme].label}
+            {...section("theme")}
+          >
+            <ThemePicker settings={settings} />
+          </Section>
+          <Section title="Text" summary={`${fonts[settings.font].label}, ${settings.textSize}%`} {...section("text")}>
+            <label className="reader-panel__field">
+              <span>Font</span>
+              <select
+                className="search-form__select"
+                value={settings.font}
+                onChange={(event) => updateReaderSettings({ font: event.target.value as FontName })}
+              >
+                {entries<FontName>(fonts).map(([name, label]) => (
+                  <option key={name} value={name}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Slider
+              label="Text size"
+              value={settings.textSize}
+              display={`${settings.textSize}%`}
+              range={ranges.textSize}
+              onChange={(textSize) => updateReaderSettings({ textSize })}
+            />
+            <Slider
+              label="Line spacing"
+              value={settings.lineHeight}
+              display={settings.lineHeight.toFixed(1)}
+              range={ranges.lineHeight}
+              onChange={(lineHeight) => updateReaderSettings({ lineHeight })}
+            />
+            <Slider
+              label="Letter spacing"
+              value={settings.letterSpacing}
+              display={settings.letterSpacing === 0 ? "Normal" : `+${Math.round(settings.letterSpacing * 100)}%`}
+              range={ranges.letterSpacing}
+              onChange={(letterSpacing) => updateReaderSettings({ letterSpacing })}
+            />
+          </Section>
+          <Section
+            title="Layout"
+            summary={settings.scrolled ? "Scroll" : settings.columns === 1 ? "One page" : "Two pages"}
+            {...section("layout")}
+          >
+            <Choice
+              legend="Movement"
+              name="reader-flow"
+              value={settings.scrolled ? "scroll" : "pages"}
+              options={[
+                ["pages", "Turn pages"],
+                ["scroll", "Scroll"],
+              ]}
+              onChange={(value) => updateReaderSettings({ scrolled: value === "scroll" })}
+            />
+            {!settings.scrolled && pageChoice}
+            <Choice
+              legend="Margins"
+              name="reader-margins"
+              value={settings.margins}
+              options={entries<ReaderSettings["margins"]>(marginOptions)}
+              onChange={(margins) => updateReaderSettings({ margins })}
+            />
+          </Section>
+          <Section
+            title="Paragraphs"
+            summary={paragraphOptions[settings.paragraphs].label}
+            {...section("paragraphs")}
+          >
+            <label className="reader-panel__field">
+              <span>Spacing</span>
+              <select
+                className="search-form__select"
+                value={settings.paragraphs}
+                onChange={(event) =>
+                  updateReaderSettings({ paragraphs: event.target.value as ReaderSettings["paragraphs"] })
+                }
+              >
+                {entries<ReaderSettings["paragraphs"]>(paragraphOptions).map(([name, label]) => (
+                  <option key={name} value={name}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Choice
+              legend="Alignment"
+              name="reader-align"
+              value={settings.align}
+              options={entries<ReaderSettings["align"]>(alignOptions)}
+              onChange={(align) => updateReaderSettings({ align })}
+            />
+          </Section>
+          <button
+            type="button"
+            className="secondary-button reader-panel__reset"
+            onClick={() => updateReaderSettings(defaultSettings)}
+          >
+            Reset to defaults
+          </button>
+        </>
       )}
     </section>
   );
