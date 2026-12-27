@@ -68,10 +68,17 @@ const fixSelection = (doc, container, endOfContent) => {
 // instead of adding it again, and a slow, outdated render is dropped
 const pageStates = new WeakMap()
 
-const render = async (page, doc, zoom) => {
+// Folio: iPhones show nothing for canvases above about 16.7 million pixels
+const MAX_CANVAS_PIXELS = 16_000_000
+
+const render = (page, doc, zoom) => {
     const state = pageStates.get(doc) ?? { version: 0 }
     pageStates.set(doc, state)
-    const version = ++state.version
+    state.latest = renderVersion(page, doc, zoom, state, ++state.version)
+    return state.latest
+}
+
+const renderVersion = async (page, doc, zoom, state, version) => {
 
     const scale = zoom * devicePixelRatio
     doc.documentElement.style.transform = `scale(${1 / devicePixelRatio})`
@@ -82,10 +89,27 @@ const render = async (page, doc, zoom) => {
     // the canvas must be in the `PDFDocument`'s `ownerDocument`
     // (`globalThis.document` by default); that's where the fonts are loaded
     const canvas = document.createElement('canvas')
-    canvas.height = viewport.height
-    canvas.width = viewport.width
+    const { width, height } = viewport
+    const quality = Math.min(1, Math.sqrt(MAX_CANVAS_PIXELS / (width * height)))
+    canvas.height = Math.floor(height * quality)
+    canvas.width = Math.floor(width * quality)
+    const size = { display: 'block', width: `${width}px`, height: `${height}px` }
+    Object.assign(canvas.style, size)
+    // stretch the old picture until the new one is ready
+    const old = doc.querySelector('#canvas canvas')
+    if (old) Object.assign(old.style, size)
+
     const canvasContext = canvas.getContext('2d')
-    await page.render({ canvasContext, viewport }).promise
+    state.task?.cancel()
+    const task = page.render({ canvasContext, viewport: page.getViewport({ scale: scale * quality }) })
+    state.task = task
+    try {
+        await task.promise
+    } catch (e) {
+        // finished once the render that replaced this one is
+        if (version !== state.version) return state.latest
+        throw e
+    }
     if (version === state.version)
         doc.querySelector('#canvas').replaceChildren(doc.adoptNode(canvas))
 

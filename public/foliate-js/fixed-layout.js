@@ -30,7 +30,7 @@ const getViewport = (doc, viewport) => {
 }
 
 export class FixedLayout extends HTMLElement {
-    static observedAttributes = ['zoom']
+    static observedAttributes = ['zoom', 'zoom-factor']
     #root = this.attachShadow({ mode: 'closed' })
     #observer = new ResizeObserver(() => this.#render())
     #spreads
@@ -43,6 +43,8 @@ export class FixedLayout extends HTMLElement {
     #center
     #side
     #zoom
+    #zoomFactor = 1
+    #target // Folio: the place to scroll to once its page is drawn
     constructor() {
         super()
 
@@ -52,8 +54,8 @@ export class FixedLayout extends HTMLElement {
             width: 100%;
             height: 100%;
             display: flex;
-            justify-content: center;
-            align-items: center;
+            justify-content: safe center;
+            align-items: safe center;
             overflow: auto;
         }`)
 
@@ -64,6 +66,11 @@ export class FixedLayout extends HTMLElement {
             case 'zoom':
                 this.#zoom = value !== 'fit-width' && value !== 'fit-page'
                     ? parseFloat(value) : value
+                this.#render()
+                break
+            // Folio: multiplies the size that fits the screen
+            case 'zoom-factor':
+                this.#zoomFactor = parseFloat(value) || 1
                 this.#render()
                 break
         }
@@ -117,7 +124,11 @@ export class FixedLayout extends HTMLElement {
         const blankWidth = left.width ?? right.width ?? 0
         const blankHeight = left.height ?? right.height ?? 0
 
-        const scale = typeof this.#zoom === 'number' && !isNaN(this.#zoom)
+        // Folio: keep looking at the same spot when the size changes
+        const centerX = (this.scrollLeft + this.clientWidth / 2) / (this.scrollWidth || 1)
+        const centerY = (this.scrollTop + this.clientHeight / 2) / (this.scrollHeight || 1)
+
+        const scale = this.#zoomFactor * (typeof this.#zoom === 'number' && !isNaN(this.#zoom)
             ? this.#zoom
             : (this.#zoom === 'fit-width'
                 ? (portrait || this.#center
@@ -132,7 +143,7 @@ export class FixedLayout extends HTMLElement {
                         height / Math.max(
                             left.height ?? blankHeight,
                             right.height ?? blankHeight)))
-            ) || 1
+            ) || 1)
 
         const transform = frame => {
             let { element, iframe, width, height, blank, onZoom } = frame
@@ -157,6 +168,7 @@ export class FixedLayout extends HTMLElement {
             if (portrait && frame !== target) {
                 element.style.display = 'none'
             }
+            if (frame.overlayer) this.#drawOverlay(frame)
             // Folio: the text of a PDF page is only there once it has rendered
             if (!blank) Promise.resolve(rendered)
                 .then(() => this.#drawOverlay(frame))
@@ -168,6 +180,8 @@ export class FixedLayout extends HTMLElement {
             transform(left)
             transform(right)
         }
+        this.scrollLeft = centerX * this.scrollWidth - this.clientWidth / 2
+        this.scrollTop = centerY * this.scrollHeight - this.clientHeight / 2
     }
     // Folio: adds the layer for highlights, or updates it after the size changed
     #drawOverlay(frame) {
@@ -188,8 +202,27 @@ export class FixedLayout extends HTMLElement {
         const { width, height, transform, transformOrigin } = iframe.style
         Object.assign(frame.overlayer.element.style, { width, height, transform, transformOrigin })
         frame.overlayer.redraw()
+        this.#scrollToTarget(frame)
+    }
+    #scrollToTarget({ iframe, index }) {
+        const target = this.#target
+        if (target?.index !== index) return
+        this.#target = null
+        try {
+            const range = target.anchor?.(iframe.contentDocument)
+            const rect = range?.toString?.().trim() && range.getClientRects()[0]
+            if (!rect) return
+            const frame = iframe.getBoundingClientRect()
+            const host = this.getBoundingClientRect()
+            const scale = frame.width / iframe.offsetWidth
+            this.scrollLeft += frame.left + (rect.left + rect.width / 2) * scale - host.left - host.width / 2
+            this.scrollTop += frame.top + (rect.top + rect.height / 2) * scale - host.top - host.height / 2
+        } catch {
+            // a bookmark is for the whole page, so there is nothing to scroll to
+        }
     }
     async #showSpread({ left, right, center, side }) {
+        const { scrollLeft } = this
         this.#root.replaceChildren()
         this.#left = null
         this.#right = null
@@ -205,12 +238,15 @@ export class FixedLayout extends HTMLElement {
                 : this.#right.blank ? 'left' : side
             this.#render()
         }
+        // Folio: start at the top, in the same column
+        this.scrollTo(scrollLeft, 0)
     }
     #goLeft() {
         if (this.#center || this.#left?.blank) return
         if (this.#portrait && this.#left?.element?.style?.display === 'none') {
             this.#side = 'left'
             this.#render()
+            this.scrollTop = 0
             this.#reportLocation('page')
             return true
         }
@@ -220,6 +256,7 @@ export class FixedLayout extends HTMLElement {
         if (this.#portrait && this.#right?.element?.style?.display === 'none') {
             this.#side = 'right'
             this.#render()
+            this.scrollTop = 0
             this.#reportLocation('page')
             return true
         }
@@ -325,6 +362,7 @@ export class FixedLayout extends HTMLElement {
         const section = book.sections[resolved.index]
         if (!section) return
         const { index, side } = this.getSpreadOf(section)
+        this.#target = resolved
         await this.goToSpread(index, side)
     }
     async next() {

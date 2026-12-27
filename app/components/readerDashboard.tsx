@@ -44,6 +44,9 @@ const NOTEBOOK_PANEL_ID = "reader-notebook";
 const SEARCH_PANEL_ID = "reader-search";
 const TOOLBAR_KEY = "folio:reader-toolbar";
 const TOOLBAR_HIDDEN = "hidden";
+const ZOOM_KEY = "folio:page-zoom";
+/** Sizes for fixed pages, compared to fitting the screen. */
+const zoomLevels = [1, 1.25, 1.5, 2, 2.5, 3, 4];
 
 /** How far one press of an up or down arrow scrolls, in pixels. */
 const ARROW_SCROLL = 120;
@@ -136,6 +139,10 @@ type ReaderStatus = "loading" | "ready" | "error";
 
 async function isPdf(file: File): Promise<boolean> {
   return (await file.slice(0, 5).text()) === "%PDF-";
+}
+
+function parseZoom(value: string | null | undefined): number {
+  return zoomLevels.includes(Number(value)) ? Number(value) : 1;
 }
 
 /** Changes whenever the pages have to be laid out again. */
@@ -266,6 +273,7 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
 
   const settings = useReaderSettings();
   const toolbarHidden = useStoredValue(TOOLBAR_KEY) === TOOLBAR_HIDDEN;
+  const zoom = parseZoom(useStoredValue(ZOOM_KEY));
   const hideButtonRef = useRef<HTMLButtonElement>(null);
   const scrolling = settings.scrolled && !fixedPages;
 
@@ -323,7 +331,12 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
       ) {
         return;
       }
-      if (isScrolling() && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+      const isFixed = view?.renderer && !view.renderer.setStyles;
+      const isZoomed = isFixed && parseZoom(readStored(ZOOM_KEY)) > 1;
+      if (isZoomed && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        event.preventDefault();
+        view?.renderer.scrollBy(0, event.key === "ArrowUp" ? -ARROW_SCROLL : ARROW_SCROLL);
+      } else if (isScrolling() && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
         event.preventDefault();
         void (event.key === "ArrowUp" ? view?.prev(ARROW_SCROLL) : view?.next(ARROW_SCROLL));
       } else if (PREV_KEYS.has(event.key)) {
@@ -452,6 +465,13 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
         await view.open(parsed);
         if (cancelled) return;
         applySettings(view, initialSettings);
+        if (!view.renderer.setStyles) {
+          view.renderer.setAttribute("zoom-factor", String(parseZoom(readStored(ZOOM_KEY))));
+          // The menu cannot follow the text, so it moves to the bottom.
+          view.renderer.addEventListener("scroll", () => {
+            setMenu((open) => (open?.position ? { ...open, position: null } : open));
+          });
+        }
         appliedLayoutRef.current = getLayoutKey(initialSettings, readStored(TOOLBAR_KEY) === TOOLBAR_HIDDEN);
         placeRef.current = { changing: false };
         setFixedPages(!view.renderer.setStyles);
@@ -515,6 +535,15 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
     }, SETTLE_DELAY);
     return () => clearTimeout(timer);
   }, [status, settings, toolbarHidden]);
+
+  useEffect(() => {
+    if (status === "ready" && fixedPages) viewRef.current?.renderer.setAttribute("zoom-factor", String(zoom));
+  }, [status, fixedPages, zoom]);
+
+  const changeZoom = (step: -1 | 1) => {
+    const next = zoomLevels[zoomLevels.indexOf(zoom) + step];
+    if (next) writeStored(ZOOM_KEY, String(next));
+  };
 
   const changeColumns = (columns: 1 | 2) => {
     updateReaderSettings({ columns });
@@ -867,6 +896,29 @@ export default function ReaderDashboard({ book, file: localFile }: ReaderDashboa
           <button type="button" className="reader__chapter-jump" onClick={() => void viewRef.current?.next()}>
             Next chapter ↓
           </button>
+        )}
+        {isReady && fixedPages && (
+          <div role="group" aria-label="Zoom" className="reader__zoom">
+            <button
+              type="button"
+              className="reader__nav"
+              aria-label="Zoom out"
+              disabled={zoom === zoomLevels[0]}
+              onClick={() => changeZoom(-1)}
+            >
+              −
+            </button>
+            <output>{Math.round(zoom * 100)}%</output>
+            <button
+              type="button"
+              className="reader__nav"
+              aria-label="Zoom in"
+              disabled={zoom === zoomLevels.at(-1)}
+              onClick={() => changeZoom(1)}
+            >
+              +
+            </button>
+          </div>
         )}
         {menu && (menu.type === "selection" || editedMark) && (
           <MarkMenu

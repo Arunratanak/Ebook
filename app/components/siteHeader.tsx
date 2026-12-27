@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Suspense, useState } from "react";
+import OpenFileButton from "./openFileButton";
 
 const navLinks = [
   { href: "/", label: "Home" },
@@ -54,6 +55,7 @@ export default function SiteHeader() {
             </svg>
             <span className="search-link__text">Search</span>
           </Link>
+          <OpenFileButton iconOnly />
           <Link href="/profile" className="profile-button" aria-label="Your reading" onClick={closeMenu}>
             <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="currentColor">
               <path d="M10 10a4 4 0 100-8 4 4 0 000 8zm-7 8a7 7 0 0114 0z" />
