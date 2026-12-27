@@ -1,4 +1,8 @@
-/** The home page slideshow. Each id is a Project Gutenberg number. */
+/**
+ * The home page slideshow. Each id is a Project Gutenberg number, and needs a
+ * cover in public/covers/<id>.webp, about 680px wide. The gradient shows until
+ * the cover has loaded.
+ */
 export const featured = [
   {
     eyebrow: "Featured classic",

@@ -82,19 +82,24 @@ export default function HeroSection({ slides }: { slides: Slide[] }) {
             </div>
           </article>
 
-          <div key={`${current.id}-cover`} aria-hidden="true" className="hero__cover-stage">
-            <div className="hero__cover" style={{ background: current.coverGradient }}>
-              <div className="hero__cover-content">
-                <span className="hero__cover-label">{current.eyebrow}</span>
-                <div className="hero__cover-title">
-                  <h2>{current.title}</h2>
-                  <p>{current.author}</p>
-                </div>
-                <span className="hero__cover-footer">
-                  {current.year} · {current.genre}
-                </span>
+          {/* All covers stay loaded, so changing slides fades without a gap. */}
+          <div aria-hidden="true" className="hero__cover-stage">
+            {slides.map((slide, index) => (
+              <div
+                key={slide.id}
+                className={`hero__cover ${index === activeSlide ? "hero__cover--active" : ""}`}
+                style={{ background: slide.coverGradient }}
+              >
+                {/* Already resized for this spot. */}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={`/covers/${slide.id}.webp`}
+                  alt=""
+                  className="hero__cover-image"
+                  fetchPriority={index === 0 ? "high" : "low"}
+                />
               </div>
-            </div>
+            ))}
           </div>
         </div>
 
